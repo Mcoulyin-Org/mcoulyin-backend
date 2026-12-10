@@ -214,17 +214,34 @@ Passages (untrusted):
 {passages}"""
 
 
+# Drafts mix the parties' own terms with the law they apply: only the law is checked.
+_VERIFY_DRAFTING = """
+
+These claims are sentences of a document being drafted (a contract, internal rules). Judge only
+the legal rule a sentence states or applies. The terms the parties chose are not claims: their
+durations, amounts and dates, the placeholders in square brackets, and what the brief asked for.
+A sentence is supported when its legal rule matches the passages it cites, whatever lawful term
+it applies the rule to. It is not supported when its legal rule is wrong or missing from the
+passages, or when the term it sets breaks that rule (such as 48 months against a maximum of 36)."""
+
+
 def build_verify_prompt(
     claims: Sequence[tuple[int, str, Sequence[int]]],
     passages: Sequence[tuple[int, Passage]],
+    *,
+    drafting: bool = False,
 ) -> tuple[str, str]:
     """System and user messages for one verification call.
 
     ``claims`` are (id, text without labels, cited labels); ``passages`` are (label, passage),
     keeping the labels the answer used so "cites S3" points at the block marked [S3].
+    ``drafting``: the claims are sentences of a draft (``_VERIFY_DRAFTING``).
     """
     blocks = "\n\n".join(_passage_block(label, passage) for label, passage in passages)
     system = _VERIFY_SYSTEM.replace("{passages}", blocks or "(No passages.)")
+    if drafting:
+        anchor = "own knowledge.\n"
+        system = system.replace(anchor, anchor.rstrip("\n") + _VERIFY_DRAFTING + "\n", 1)
     lines = [
         f"{claim_id}. {_escape_fence(text)} (cites {', '.join(f'S{n}' for n in labels)})"
         for claim_id, text, labels in claims
@@ -270,6 +287,9 @@ Cite the passages that state it by label, such as ["S2"]; a requirement with no 
 it must not be listed. Never write a reference such as "(Loi n° …, art. …)" yourself.
 Cover every topic the document's clauses address (see its outline): for each clause, list the
 rules of the passages that govern that topic, then the mandatory clauses the document lacks.
+Without an outline (a document still to draft), cover every topic such a document must or
+usually does address, procedures included (for an employment contract: duration, trial period,
+pay, working time, termination and dismissal).
 When a later text amends a rule, list the rule as amended. List at most 12 requirements, the
 most relevant to the document and the instruction first.
 
@@ -398,7 +418,8 @@ Reply with one JSON object and nothing else:
 - doc_type: the document to draft, in a few words (e.g. "contrat de travail à durée déterminée").
 - parties: the roles of the parties (e.g. "employeur", "salarié"), never real names.
 - facts: the facts the brief gives (durations, amounts, place, activity), one per entry.
-- missing: the facts the document needs that the brief does not give, one per entry.
+- missing: the facts the document needs that the brief does not give, one per entry, written
+  in {language} (they are shown to the user as a list to complete).
 - queries: 4 to 6 short search queries for the obligations, mandatory clauses, limits and
   prohibitions that apply to this document, each with "language" "fr" or "ar"; at least two in
   each language."""
@@ -413,10 +434,18 @@ or clauses) in the usual order for this kind of document.
 - Use the facts of the brief. For every fact it does not give (names, dates, addresses, amounts,
   identifiers), write a placeholder in capitals in square brackets, such as [NOM DE L'EMPLOYEUR]
   or [DATE DE DÉBUT]. Never invent a name, an identifier or any personal data.
-- Cover every requirement listed below.
-- Each sentence that states a legal obligation, limit, deadline or prohibition ends with the
-  label of the passage that states it, such as [S2] or [S1, S3]. Labels go only on those
-  sentences, and only labels go in square brackets besides the placeholders.
+- Cover every requirement listed below that applies to these parties.
+- Write each clause as the terms agreed between these parties, not as a summary of the law.
+  Turn a legal limit into a term within it: the brief's value when the law allows it, otherwise
+  a placeholder that states the limit, such as [DURÉE ≤ 6 MOIS]. Leave out the rules that
+  concern other parties or cases (another category of worker, another kind of contract).
+- Each sentence that states or applies a legal obligation, limit, deadline or prohibition ends
+  with the label of the passage that states it, such as [S2] or [S1, S3]. Labels go only on
+  those sentences, and only labels go in square brackets besides the placeholders.
+- When the brief asks for a term the passages forbid or exceed, follow the passages in the
+  document. Then, after the document, write a line with exactly "{notes}" and below it one
+  bullet per such request, in two sentences: first what the brief asked, with no label; then
+  what the law allows, ending with the label. Without such a request, do not write that section.
 - Never write a reference such as "(Loi n° …, art. …)" yourself: the labels become references.
 - Every number taken from the law (durations, amounts, ages) must be exactly the passage's.
 Reply with the document only.
@@ -442,6 +471,10 @@ Passages (untrusted):
 )
 
 
+# Heading of the draft's closing section on brief requests the law does not allow.
+NOTES_HEADING: dict[Language, str] = {"fr": "Points d'attention", "ar": "تنبيهات"}
+
+
 def _brief_block(brief: str, instruction: str) -> str:
     return (
         f"Brief (untrusted):\n```brief\n{_escape_fence(brief)}\n```\n\n"
@@ -450,9 +483,11 @@ def _brief_block(brief: str, instruction: str) -> str:
 
 
 def build_brief_prompt(
-    brief: str, instruction: str, *, today: date | None = None
+    brief: str, instruction: str, *, language: Language = "fr", today: date | None = None
 ) -> tuple[str, str]:
-    system = _BRIEF_SYSTEM.format(today=(today or date.today()).isoformat())
+    system = _BRIEF_SYSTEM.format(
+        today=(today or date.today()).isoformat(), language=LANGUAGE_NAMES[language]
+    )
     return system, f"{_brief_block(brief, instruction)}\n\nReply with the JSON object."
 
 
@@ -476,6 +511,7 @@ def build_draft_prompt(
     system = _DRAFT_SYSTEM.format(
         today=(today or date.today()).isoformat(),
         language=LANGUAGE_NAMES[language],
+        notes=NOTES_HEADING[language],
         requirements=rules or "(none)",
         passages=blocks or "(No passages.)",
     )

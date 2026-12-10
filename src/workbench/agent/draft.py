@@ -9,6 +9,7 @@ passage metadata. The self-check is the check agent's own step run on the draft 
 passages do not state.
 """
 
+import re
 import time
 from pathlib import Path
 
@@ -25,7 +26,12 @@ from workbench.agent.document import split_clauses
 from workbench.agent.verify import verify_reply
 from workbench.answer import cited_labels, render_legal, strip_labels
 from workbench.legal.models import AnswerRecord, Language, Passage, Task, Trace
-from workbench.llm.prompts import build_brief_prompt, build_draft_prompt, build_revise_prompt
+from workbench.llm.prompts import (
+    NOTES_HEADING,
+    build_brief_prompt,
+    build_draft_prompt,
+    build_revise_prompt,
+)
 
 MAX_LLM_CALLS = 15
 MAX_QUERIES = 6
@@ -82,11 +88,22 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     draft = await _write(
         deps, budget, brief, instruction, doc_type, language, missing, requirements, passages, trace
     )
+    draft, notes = split_notes(draft, NOTES_HEADING[language])
     draft = await _self_check(
         deps, budget, instruction, doc_type, language, requirements, passages, draft, trace
     )
+    if notes:  # checked by the verifier and rendered, but never by the self-check
+        draft += f"\n\n**{NOTES_HEADING[language]}**\n" + "\n".join(notes)
     if deps.verify and budget.left > 0:
         draft = await _verify(deps, budget, draft, passages, trace)
+        body, notes = split_notes(draft, NOTES_HEADING[language])
+        # A note is only worth showing with its sourced rule: drop the bullets whose labelled
+        # sentence the verifier removed, and the heading when none is left.
+        kept = [n for n in notes if _LABEL.search(n)]
+        if kept != notes:
+            draft = body + (
+                f"\n\n**{NOTES_HEADING[language]}**\n" + "\n".join(kept) if kept else ""
+            )
 
     rendered = render_legal(draft, passages, language, twins, placeholders=True)
     if not rendered.citations:
@@ -104,6 +121,21 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     )
 
 
+_LABEL = re.compile(r"\[S\d+")
+
+
+def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:
+    """The document, and the lines of its closing notes section (what the brief asked for and
+    the law does not allow), found by its heading in any Markdown form."""
+    lines = draft.splitlines()
+    want = heading.casefold()
+    for i, line in enumerate(lines):
+        if line.strip().strip("#*_: ").casefold() == want:
+            notes = [n.strip() for n in lines[i + 1 :] if n.strip()]
+            return "\n".join(lines[:i]).rstrip(), notes
+    return draft, []
+
+
 def _strings(value: object, limit: int, size: int = 300) -> list[str]:
     items = value if isinstance(value, list) else []
     out: list[str] = []
@@ -119,7 +151,7 @@ async def _plan(
 ) -> tuple[str, list[str], list[str]]:
     """Document type, the facts the brief lacks, and search queries (FR-7 step 1)."""
     started = time.perf_counter()
-    system, user = build_brief_prompt(brief, instruction)
+    system, user = build_brief_prompt(brief, instruction, language=trace.language)
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
     doc_type = str((data or {}).get("doc_type") or "").strip()[:120]
@@ -232,7 +264,10 @@ async def _verify(
 ) -> str:
     started = time.perf_counter()
     checked = await verify_reply(
-        draft, passages, lambda system, user: budget.call(deps.generator, system, user)
+        draft,
+        passages,
+        lambda system, user: budget.call(deps.generator, system, user),
+        drafting=True,
     )
     trace.add(
         "verify",

@@ -8,9 +8,11 @@ from tests.legal_helpers import passage
 from workbench.answer import leaks_prompt
 from workbench.llm.prompts import (
     LANGUAGE_NAMES,
+    build_brief_prompt,
     build_classify_prompt,
     build_qa_prompt,
     build_requirements_prompt,
+    build_verify_prompt,
 )
 
 ART5 = passage("f2025090.loi-25-9001.art5.0")
@@ -98,3 +100,17 @@ def test_the_checklist_prompt_covers_procedures_and_forbids_additions():
 def test_the_document_type_is_asked_in_the_answer_language():
     system, _ = build_classify_prompt("تحقق من العقد", [("C1", "Objet")], language="ar")
     assert "written in Arabic" in system
+
+
+def test_the_missing_facts_are_asked_in_the_answer_language():
+    system, _ = build_brief_prompt("شركة وهمية", "حرر العقد", language="ar")
+    assert "written\n  in Arabic" in system or "written in Arabic" in system
+
+
+def test_only_drafts_are_verified_in_drafting_mode():
+    claims, passages = [(1, "Le contrat dure trente (30) mois.", [1])], [(1, ART5)]
+    strict, _ = build_verify_prompt(claims, passages)
+    drafting, _ = build_verify_prompt(claims, passages, drafting=True)
+    assert "document being drafted" not in strict
+    assert "document being drafted" in drafting and "48 months against a maximum of 36" in drafting
+    assert drafting.index("document being drafted") < drafting.index("Reply with one JSON")

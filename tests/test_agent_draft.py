@@ -9,6 +9,7 @@ from tests.test_agent_check import CLASSIFY, check, finding, requirements
 from tests.test_agent_qa import ScriptedLLM, label_of
 from tests.test_agent_verify import verdict
 from workbench.agent import AgentDeps, solve
+from workbench.agent.draft import split_notes
 from workbench.legal.models import Citation, Task
 from workbench.llm.client import GenerationResult, GenerationUsage
 
@@ -16,6 +17,7 @@ DEX3 = passage("f2025090.dex-25-9002.art3.0")
 ART12BIS = passage("f2025090.loi-25-9001.art12bis.0")
 ART20 = passage("f2025090.loi-25-9001.art20.0")
 ARRETE = passage("f2025090.arr-20251113-1.art2.0")
+NOTE = "Points d'attention"
 
 PLAN = json.dumps(
     {
@@ -159,3 +161,42 @@ async def test_a_draft_without_any_source_is_refused(retriever):
     llm = ScriptedLLM(PLAN, requirements, unsourced, CLEAN)
     record, trace = await solve(BRIEF, deps=deps(retriever, llm, verify=False))
     assert record.refused and trace.outcome == "refused"
+
+
+def draft_with_note(system):
+    """The brief asked for a 12-month trial: the draft caps it and says so in a closing note."""
+    return (
+        first_draft(system)
+        + "\n\n**Points d'attention**\n- Le brief demande une période d'essai de douze (12) mois."
+        f" La période d'essai ne peut excéder six (6) mois {label_of(system, 'six (6)')}."
+    )
+
+
+async def test_a_brief_request_the_law_forbids_is_flagged_outside_the_self_check(retriever):
+    llm = ScriptedLLM(PLAN, requirements, draft_with_note, CLEAN, verdict(True, True, True, True))
+    record, _ = await solve(BRIEF, deps=deps(retriever, llm))
+    self_check_prompt = llm.prompts[3][1]
+    verify_prompt = llm.prompts[4]
+    assert "douze (12)" not in self_check_prompt  # the note is not a clause to check
+    assert "4. La période d'essai ne peut excéder six (6) mois." in verify_prompt[1]  # its rule is
+    assert "douze (12)" not in verify_prompt[1]  # the unlabelled request is not a claim
+    assert "document being drafted" in verify_prompt[0]  # in drafting mode
+    assert (
+        "**Points d'attention**\n- Le brief demande une période d'essai de douze (12) mois. "
+        "La période d'essai ne peut excéder six (6) mois (Loi n° 25-9001, art. 12 bis)."
+    ) in record.answer
+    assert record.answer.index("Points d'attention") < record.answer.index("Informations")
+
+
+async def test_a_notes_heading_without_notes_is_not_left_behind(retriever):
+    llm = ScriptedLLM(PLAN, requirements, draft_with_note, CLEAN, verdict(True, True, True, False))
+    record, _ = await solve(BRIEF, deps=deps(retriever, llm))
+    assert "Points d'attention" not in record.answer
+    assert "Article 4" in record.answer
+
+
+def test_split_notes_finds_the_heading_in_any_markdown_form():
+    for heading in ("**Points d'attention**", "## Points d'attention :", "Points d'attention"):
+        body, notes = split_notes(f"# Contrat\n\nArticle 1.\n\n{heading}\n- Note. [S1]", NOTE)
+        assert body == "# Contrat\n\nArticle 1." and notes == ["- Note. [S1]"]
+    assert split_notes("# Contrat\n\nArticle 1.", NOTE) == ("# Contrat\n\nArticle 1.", [])
