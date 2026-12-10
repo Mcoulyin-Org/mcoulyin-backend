@@ -21,6 +21,7 @@ dependencies = [
     "charset-normalizer~=3.5",
     "lxml~=6.1",
     "pillow~=12.3",  # deskew of photographed pages before OCR (ingest/deskew.py)
+    "pypdfium2~=5.15",  # Arabic text of the 2020-2024 gazettes (xberg reads them reversed)
 ]
 
 [dependency-groups]
