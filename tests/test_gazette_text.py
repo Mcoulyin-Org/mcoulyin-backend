@@ -128,3 +128,55 @@ def test_page_wide_gaps_split_zones() -> None:
     tight = [_word("قريب", 500, 690, start=30)]  # 3 pt: same zone
     assert len(gl._band_breaks([*top, *bottom])) == 1
     assert gl._band_breaks([*top, *tight]) == []
+
+
+def test_numeric_table_is_not_split_by_gutter() -> None:
+    # Budget table: French labels on the left, multi-column numbers on the right.
+    units: list[Unit] = []
+    uid = 0
+    for row in range(6):
+        y = 700 - row * 14
+        units += _ltr("Ministere", 60, y, w=6.0, start=uid)
+        uid += 20
+        units += _ltr("123456789", 360, y, w=6.0, start=uid)
+        uid += 20
+    assert gl._gutter(units, 595.0) is None
+
+
+def test_combining_accent_attaches_to_its_vowel() -> None:
+    # "Fait a" with a combining grave accent whose midpoint sits 0.5 pt left of 'a'.
+    units = _ltr("Fait", 60, 100, w=5.0, start=0) + _ltr("a", 88, 100, w=5.0, start=10)
+    grave = Unit("\u0300", 87.5, 89.5, 106.0, 108.0, id=20)
+    spaced = {(3, 10), (10, 3)}
+    assert gl._line_text([*units, grave], False, spaced) == "Fait a\u0300"
+
+
+def test_dot_leaders_keep_arabic_page_number_at_line_end() -> None:
+    # Visually right-to-left: "سنة" then "2020" then "......" then page "4".
+    units = (
+        _word("سنة", 500, 100, start=0)
+        + _ltr("2020", 440, 100, start=10)
+        + _ltr("......", 300, 100, w=2.5, start=20)
+        + _ltr("4", 260, 100, start=40)
+    )
+    out = gl._line_text(units, True, {(2, 10), (10, 2)})
+    assert out.endswith("4") and "2020" in out
+
+
+def test_tatweel_does_not_collapse_line_height() -> None:
+    # Stretched Arabic line with many 0.9 pt tatweel glyphs must keep normal word spacing.
+    units = _word("المادة", 400, 100, w=5.0, h=7.5, start=0)
+    for k in range(20):
+        x = 360 - k * 2.0
+        units.append(Unit("ـ", x - 2.0, x, 101.0, 101.9, id=50 + k))
+    units += _ltr("10", 300, 100, w=4.5, h=7.5, start=100)
+    assert gl._line_text(units, True, set()) == "المادة 10"
+
+
+def test_header_cut_when_body_starts_below_header_zone() -> None:
+    # Header at top 5% (y=795..810), body starts at 13% down (y=725..735, below HEADER_ZONE).
+    header = _ltr("JOURNAL", 100, 795, start=0)
+    body = _ltr("DECRETS", 100, 725, start=20)
+    head, rest = gl._split_header(header + body, 842.0)
+    assert {u.id for u in head} == {u.id for u in header}
+    assert {u.id for u in rest} == {u.id for u in body}
