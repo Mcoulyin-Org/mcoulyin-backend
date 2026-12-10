@@ -2,8 +2,8 @@
 
 The runner and the UI both call this and nothing else, so it carries the "always a valid
 record" promise: whatever goes wrong inside an agent, the caller gets a refused record and a
-trace that says why. Questions go to the Q&A agent once ``deps.configure`` has run; the
-document and brief agents are stubs for now and refuse.
+trace that says why. Questions go to the Q&A agent and documents to the check agent once
+``deps.configure`` has run; the brief agent is a stub for now and refuses.
 """
 
 import time
@@ -12,6 +12,7 @@ from pathlib import Path
 
 import structlog
 
+from workbench.agent.check import check_document
 from workbench.agent.deps import AgentDeps, configured
 from workbench.agent.qa import answer_question
 from workbench.legal.models import AnswerRecord, Language, Task, TaskKind, Trace
@@ -65,9 +66,19 @@ async def _question(
     return await answer_question(task, trace, deps)
 
 
+async def _document(
+    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
+) -> AnswerRecord:
+    if deps is None:
+        trace.add("error", "No retriever or LLM configured: refused")
+        trace.outcome = "fallback"
+        return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
+    return await check_document(task, trace, base_dir, deps)
+
+
 AGENTS: dict[TaskKind, Agent] = {
     "question": _question,
-    "document": _not_ready,
+    "document": _document,
     "brief": _not_ready,
 }
 

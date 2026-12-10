@@ -1,0 +1,13 @@
+CONTRAT DE TRAVAIL À DURÉE DÉTERMINÉE (document fictif pour les tests)
+
+Article 1 — Objet
+La société Exemple SARL engage le salarié A en qualité de cadre comptable.
+
+Article 2 — Durée
+Le présent contrat est conclu pour une durée de quarante-huit (48) mois.
+
+Article 3 — Période d'essai
+Le salarié est soumis à une période d'essai de neuf (9) mois.
+
+Article 4 — Licenciement
+En cas de faute grave, le licenciement est prononcé sans entretien préalable.
