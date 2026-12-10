@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import statistics
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 
 from workbench.legal.models import AnswerRecord, Trace
@@ -28,6 +28,7 @@ def render_report(
     wall_s: float,
     resumed_count: int,
     deadline_triggered: bool,
+    call_counts: Mapping[str, int] | None = None,
 ) -> str:
     """Summarize timings, refusals, token usage and providers used."""
     total = len(records)
@@ -86,4 +87,18 @@ def render_report(
         *(f"| `{model}` | {count} |" for model, count in sorted(models.items())),
         "",
     ]
+    nonzero_calls = [
+        (model, count) for model, count in sorted((call_counts or {}).items()) if count > 0
+    ]
+    if nonzero_calls:
+        lines.extend(
+            [
+                "## LLM calls by provider / model",
+                "",
+                "| Provider / Model | Calls |",
+                "|---|---|",
+                *(f"| `{model}` | {count} |" for model, count in nonzero_calls),
+                "",
+            ]
+        )
     return "\n".join(lines)

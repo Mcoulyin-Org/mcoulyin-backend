@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -40,6 +41,53 @@ def _prompt_hash(model: str, system: str, user: str) -> str:
     return hashlib.sha256(f"{model}\n{masked}\n{user}".encode()).hexdigest()
 
 
+class CallTracker:
+    """Count per-call provider/model usage and enforce an optional live LLM call cap."""
+
+    def __init__(self, *, max_calls: int | None = None) -> None:
+        self.max_calls = max_calls
+        self._reserved = 0
+        self.live_calls = 0
+        self.calls_by_model: Counter[str] = Counter()
+
+    def try_reserve(self) -> bool:
+        if self.max_calls is not None and self._reserved >= self.max_calls:
+            return False
+        self._reserved += 1
+        return True
+
+    def release(self) -> None:
+        self._reserved = max(0, self._reserved - 1)
+
+    def settle(self, result: GenerationResult, *, reserved: bool = True) -> None:
+        calls = result.usage.llm_calls
+        if reserved:
+            self._reserved = max(0, self._reserved + calls - 1)
+            if calls > 0:
+                self.live_calls += calls
+        if calls > 0:
+            self.calls_by_model[result.model_id] += calls
+
+
+class MeteredGateway:
+    """Wrap any async ``Generator`` with per-call provider/model accounting and optional cap."""
+
+    def __init__(self, inner: Generator, tracker: CallTracker) -> None:
+        self.inner = inner
+        self.tracker = tracker
+
+    async def generate(self, system: str, user: str) -> GenerationResult:
+        if not self.tracker.try_reserve():
+            return GenerationResult(None, GenerationUsage(0), "eval_budget")
+        try:
+            result = await self.inner.generate(system, user)
+        except BaseException:
+            self.tracker.release()
+            raise
+        self.tracker.settle(result, reserved=True)
+        return result
+
+
 class RecordingGateway:
     """Wrap any async ``Generator`` with SHA-256 disk record/replay and optional call budget."""
 
@@ -51,14 +99,19 @@ class RecordingGateway:
         mode: RecordMode,
         model: str,
         max_calls: int | None = None,
+        tracker: CallTracker | None = None,
     ) -> None:
         self.inner = inner
         self.store = store
         self.mode = mode
         self.model = model
-        self.max_calls = max_calls
-        self.live_calls = 0
+        self.tracker = tracker if tracker is not None else CallTracker(max_calls=max_calls)
+        self.max_calls = self.tracker.max_calls
         self.replay_hits = 0
+
+    @property
+    def live_calls(self) -> int:
+        return self.tracker.live_calls
 
     async def generate(self, system: str, user: str) -> GenerationResult:
         path = self.store / f"{_prompt_hash(self.model, system, user)}.json"
@@ -67,19 +120,25 @@ class RecordingGateway:
                 return GenerationResult(None, GenerationUsage(0), "replay_miss")
             self.replay_hits += 1
             data = json.loads(path.read_text(encoding="utf-8"))
-            return GenerationResult(
+            result = GenerationResult(
                 text=data.get("text"),
                 usage=GenerationUsage(**data["usage"]),
                 error=data.get("error"),
                 provider=data.get("provider"),
                 model=data.get("model"),
             )
+            self.tracker.settle(result, reserved=False)
+            return result
         if self.inner is None:
             return GenerationResult(None, GenerationUsage(0), "not_configured")
-        if self.max_calls is not None and self.live_calls >= self.max_calls:
+        if not self.tracker.try_reserve():
             return GenerationResult(None, GenerationUsage(0), "eval_budget")
-        result = await self.inner.generate(system, user)
-        self.live_calls += result.usage.llm_calls
+        try:
+            result = await self.inner.generate(system, user)
+        except BaseException:
+            self.tracker.release()
+            raise
+        self.tracker.settle(result, reserved=True)
         if result.ok:
             self.store.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -171,6 +230,7 @@ async def configured_agents(
     record_dir: Path | None = None,
     replay_dir: Path | None = None,
     max_llm_calls: int | None = None,
+    tracker: CallTracker | None = None,
     generator: Generator | None = None,
     retriever_factory: RetrieverFactory | None = None,
     read_document=None,
@@ -190,16 +250,19 @@ async def configured_agents(
         return
 
     model_label = _model_label(app_cfg)
+    active_tracker = tracker if tracker is not None else CallTracker(max_calls=max_llm_calls)
     active_gw: Generator
     if replay_dir is not None:
-        active_gw = RecordingGateway(None, replay_dir, mode="replay", model=model_label)
+        active_gw = RecordingGateway(
+            None, replay_dir, mode="replay", model=model_label, tracker=active_tracker
+        )
     elif record_dir is not None:
         active_gw = RecordingGateway(
-            base_gw, record_dir, mode="record", model=model_label, max_calls=max_llm_calls
+            base_gw, record_dir, mode="record", model=model_label, tracker=active_tracker
         )
     else:
         assert base_gw is not None
-        active_gw = base_gw
+        active_gw = MeteredGateway(base_gw, active_tracker)
 
     rewrite_gw: Generator | None = None
     rewriter: QueryRewriter | None = None
@@ -210,14 +273,22 @@ async def configured_agents(
         raw_rw = base_gw.for_rewrite() if hasattr(base_gw, "for_rewrite") else base_gw
         if replay_dir is not None:
             rewrite_gw = RecordingGateway(
-                None, replay_dir, mode="replay", model=f"{model_label}:rewrite"
+                None,
+                replay_dir,
+                mode="replay",
+                model=f"{model_label}:rewrite",
+                tracker=active_tracker,
             )
         elif record_dir is not None:
             rewrite_gw = RecordingGateway(
-                raw_rw, record_dir, mode="record", model=f"{model_label}:rewrite"
+                raw_rw,
+                record_dir,
+                mode="record",
+                model=f"{model_label}:rewrite",
+                tracker=active_tracker,
             )
-        else:
-            rewrite_gw = raw_rw
+        elif raw_rw is not None:
+            rewrite_gw = MeteredGateway(raw_rw, active_tracker)
 
     retriever: PassageRetriever | None = None
     try:
