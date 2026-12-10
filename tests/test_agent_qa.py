@@ -1,0 +1,202 @@
+"""The question agent end to end on the fictional gazette, with a scripted LLM."""
+
+import json
+import re
+
+import pytest
+
+from tests.legal_helpers import make_passage_retriever, passage
+from workbench.agent import AgentDeps, configure, solve
+from workbench.agent.qa import MAX_LLM_CALLS, named_texts
+from workbench.legal.models import Citation, Task
+from workbench.llm.client import GenerationResult, GenerationUsage
+from workbench.llm.rewrite import QueryRewriter
+
+DEX3 = passage("f2025090.dex-25-9002.art3.0")
+ART5 = passage("f2025090.loi-25-9001.art5.0")
+
+
+def label_of(system: str, text: str) -> str:
+    """The [S#] label the prompt gave to the passage whose text contains ``text``."""
+    before = system[: system.index(text)]
+    return re.findall(r"\[S\d+\]", before)[-1]
+
+
+class ScriptedLLM:
+    """Replies in order; a reply is a string, a function of the system prompt, or an error."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.prompts: list[tuple[str, str]] = []
+
+    async def generate(self, system, user):
+        self.prompts.append((system, user))
+        reply = self.replies.pop(0)
+        usage = GenerationUsage(llm_calls=1, prompt_tokens=100, completion_tokens=20)
+        if isinstance(reply, GenerationResult):
+            return reply
+        text = reply(system) if callable(reply) else reply
+        return GenerationResult(text, usage, provider="fake")
+
+
+REWRITE_FR = json.dumps(
+    {
+        "lang": "fr",
+        "query": "Quelle est la durée maximale du contrat de travail à durée déterminée ?",
+        "fr": "Quelle est la durée maximale du contrat de travail à durée déterminée ?",
+        "en": "What is the maximum length of a fixed-term employment contract?",
+        "ar": "ما هي المدة القصوى لعقد العمل محدد المدة؟",
+    }
+)
+
+
+@pytest.fixture
+async def retriever(tmp_path):
+    retriever = await make_passage_retriever(tmp_path)
+    yield retriever
+    await retriever.client.close()
+
+
+def deps(retriever, llm, *, rewrite=True):
+    return AgentDeps(
+        retriever=retriever,
+        generator=llm,
+        rewriter=QueryRewriter(timeout_s=5) if rewrite else None,
+        model="fake/model",
+    )
+
+
+async def test_a_french_question_is_answered_with_citations_from_metadata(retriever):
+    def answer(system):
+        return (
+            f"La durée maximale est de 36 mois {label_of(system, '36')}, "
+            f"au lieu de 24 mois {label_of(system, ART5.text)}."
+        )
+
+    llm = ScriptedLLM(REWRITE_FR, answer)
+    task = Task(id="q01", question="Durée max d'un CDD ?")
+    record, trace = await solve(task, deps=deps(retriever, llm))
+
+    assert not record.refused
+    assert record.citations == [
+        Citation(text="Décret exécutif n° 25-9002", article="3"),
+        Citation(text="Loi n° 25-9001", article="5"),
+    ]
+    assert record.passages == [DEX3.passage_id, ART5.passage_id]
+    assert "(Décret exécutif n° 25-9002, art. 3)" in record.answer
+    assert [s.kind for s in trace.steps] == ["plan", "search", "answer"]
+    assert trace.outcome == "answered" and trace.model == "fake/model"
+    assert trace.llm_calls == 2
+    assert (trace.prompt_tokens, trace.completion_tokens) == (200, 40)
+    search = trace.steps[1].detail
+    assert {"text": "ما هي المدة القصوى لعقد العمل محدد المدة؟", "language": "ar"} in search["arms"]
+
+
+async def test_an_arabic_question_cites_in_arabic(retriever):
+    llm = ScriptedLLM(lambda system: f"ترفع المدة إلى 36 شهرا {label_of(system, '36')}.")
+    task = Task(id="q02", question="ما هي المدة القصوى لعقد العمل محدد المدة؟")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    assert trace.language == "ar"
+    assert record.citations == [Citation(text="المرسوم التنفيذي رقم 25-9002", article="3")]
+    assert "Answer in Arabic" in llm.prompts[0][1]
+
+
+async def test_not_found_is_a_refusal_with_the_models_reason(retriever):
+    llm = ScriptedLLM("NOT_FOUND Les passages ne traitent pas des congés payés [S1].")
+    record, trace = await solve(
+        Task(id="q03", question="Combien de jours de congés payés ?"),
+        deps=deps(retriever, llm, rewrite=False),
+    )
+    assert record.refused and record.citations == [] and record.passages == []
+    assert record.answer == "Les passages ne traitent pas des congés payés."
+    assert trace.outcome == "refused" and trace.llm_calls == 1
+
+
+async def test_a_named_text_is_searched_first(retriever):
+    llm = ScriptedLLM(lambda system: f"Elle passe à 36 mois {label_of(system, '36')}.")
+    task = Task(id="q04", question="Que modifie le décret exécutif n° 25-9002 ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    first = trace.steps[0]
+    assert first.kind == "search" and first.detail["filter"][0] == "dex-25-9002"
+    assert {pid.split(".")[1] for pid in first.passages} == {"dex-25-9002"}
+    assert record.passages == [DEX3.passage_id]
+
+
+async def test_a_named_text_outside_the_collection_widens_without_a_call(retriever):
+    llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
+    task = Task(id="q05", question="Selon la loi n° 19-01, durée maximale du contrat ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    searches = [s for s in trace.steps if s.kind == "search"]
+    assert searches[0].passages == [] and searches[1].detail["filter"] == []
+    assert not record.refused and trace.llm_calls == 1
+
+
+async def test_not_found_in_the_named_text_earns_one_wider_round(retriever):
+    llm = ScriptedLLM(
+        "NOT_FOUND Ce décret ne fixe pas la période d'essai.",
+        lambda system: f"Six mois pour les cadres {label_of(system, 'six (6)')}.",
+    )
+    task = Task(id="q06", question="Le décret exécutif n° 25-9002 fixe-t-il la période d'essai ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    assert [s.kind for s in trace.steps] == ["search", "answer", "search", "answer"]
+    assert record.citations == [Citation(text="Loi n° 25-9001", article="12 bis")]
+    assert trace.llm_calls == 2
+
+
+async def test_an_answer_without_any_label_is_refused(retriever):
+    llm = ScriptedLLM("La durée maximale est de 24 mois.")
+    record, trace = await solve(
+        Task(id="q07", question="Durée maximale du contrat ?"),
+        deps=deps(retriever, llm, rewrite=False),
+    )
+    assert record.refused and trace.outcome == "refused"
+
+
+async def test_a_provider_failure_is_a_fallback_refusal(retriever):
+    failed = GenerationResult(None, GenerationUsage(llm_calls=1), "rate_limited")
+    record, trace = await solve(
+        Task(id="q08", question="Durée maximale du contrat ?"),
+        deps=deps(retriever, ScriptedLLM(failed), rewrite=False),
+    )
+    assert record.refused and trace.outcome == "fallback"
+    assert trace.steps[-1].kind == "error" and trace.llm_calls == 1
+
+
+async def test_a_failed_rewrite_still_answers_with_the_question_as_asked(retriever):
+    llm = ScriptedLLM("pas du JSON", lambda system: f"24 mois {label_of(system, ART5.text)}.")
+    record, trace = await solve(
+        Task(id="q09", question="durée maximale du contrat à durée déterminée"),
+        deps=deps(retriever, llm),
+    )
+    assert "failed" in trace.steps[0].title
+    assert trace.steps[1].detail["arms"] == []
+    assert not record.refused and trace.llm_calls == 2 <= MAX_LLM_CALLS
+
+
+async def test_solve_uses_the_configured_deps_and_refuses_without_them(retriever):
+    task = Task(id="q10", question="durée maximale du contrat à durée déterminée")
+    configure(None)
+    record, trace = await solve(task)
+    assert record.refused and trace.outcome == "fallback"
+    llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
+    configure(deps(retriever, llm, rewrite=False))
+    try:
+        record, _ = await solve(task)
+    finally:
+        configure(None)
+    assert not record.refused
+
+
+@pytest.mark.parametrize(
+    ("question", "keys"),
+    [
+        ("Que dit le Décret exécutif n° 19-379 ?", ("dex-19-379",)),
+        ("loi n°23-12 et ordonnance n° 21-09", ("loi-23-12", "ord-21-09", "ord-21-9")),
+        ("ماذا ينص المرسوم التنفيذي رقم ١٩-٣٧٩؟", ("dex-19-379",)),
+        ("القانون العضوي رقم 12-04", ("lo-12-04", "lo-12-4")),
+        ("la loi n° 20-7", ("loi-20-7", "loi-20-07")),
+        ("Quelle est la durée du CDD ?", ()),
+    ],
+)
+def test_named_texts(question, keys):
+    assert named_texts(question) == keys

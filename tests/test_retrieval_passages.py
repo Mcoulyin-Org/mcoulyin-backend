@@ -1,40 +1,22 @@
 """PassageRetriever on the fictional gazette: metadata survives, filters, articles and twins."""
 
 import pytest
-from qdrant_client import AsyncQdrantClient
 
-from tests.legal_helpers import fixture_passages, passage
-from tests.pipeline_helpers import FakeDenseEncoder, write_stopwords
-from tests.retrieval_helpers import FakeReranker
-from workbench.retrieval.embed import Bm25SparseEncoder
+from tests.legal_helpers import fixture_passages, make_passage_retriever, passage
 from workbench.retrieval.passages import (
     PassageFilter,
-    PassageRetriever,
-    create_collection,
     point_id,
     upsert_passages,
 )
-from workbench.retrieval.settings import RetrievalSettings
 
 COLLECTION = "passages_test"
 
 
 @pytest.fixture
 async def retriever(tmp_path):
-    dense = FakeDenseEncoder()
-    sparse = Bm25SparseEncoder(tmp_path / "bm25", expected=write_stopwords(tmp_path / "bm25"))
-    client = AsyncQdrantClient(location=":memory:")
-    await create_collection(client, COLLECTION, dense.dim)
-    await upsert_passages(client, COLLECTION, fixture_passages(), dense, sparse)
-    yield PassageRetriever(
-        client,
-        COLLECTION,
-        dense=dense,
-        sparse=sparse,
-        reranker=FakeReranker(),
-        settings=RetrievalSettings(qdrant_collection=COLLECTION),
-    )
-    await client.close()
+    retriever = await make_passage_retriever(tmp_path, COLLECTION)
+    yield retriever
+    await retriever.client.close()
 
 
 async def test_every_passage_is_indexed_once_and_a_rewrite_overwrites(retriever):
