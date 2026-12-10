@@ -20,8 +20,10 @@ it says so in the user's language and lists the passages as sources (I2, I3, I4)
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
+from workbench.legal.models import Citation, Language, Passage
 from workbench.messages import NO_ANSWER, UNAVAILABLE
 from workbench.schemas import Chunk, QueryLang, Source
 from workbench.text.snippet import best_snippet
@@ -260,3 +262,151 @@ class StreamFilter:
         return len(sentence) >= _LEAK_PREFIX_CHARS and any(
             s.startswith(sentence) for s in self._sentences
         )
+
+
+# --- Legal answers: [S#] -> (text, article) from passage metadata (PRD FR-4) -----------------
+#
+# The model only ever writes labels. Everything the reader or the jury sees as a source (the
+# inline "(Décret exécutif n° 19-379, art. 5)", ``citations`` and ``passages``) is written here
+# from the cited passages' metadata, so a text number or an article cannot be invented
+# (CLAUDE.md rule 5). Labels outside the passage list are dropped and counted, for the verifier.
+
+# How a numbered text is named in each language when the cited passage is in the other one and
+# its twin is not at hand. Unnumbered types fall back to the passage's own citation_text.
+_TEXT_NAMES: dict[str, dict[str, str]] = {
+    "fr": {
+        "loi": "Loi n°",
+        "loi_organique": "Loi organique n°",
+        "ordonnance": "Ordonnance n°",
+        "decret_presidentiel": "Décret présidentiel n°",
+        "decret_executif": "Décret exécutif n°",
+        "decret_legislatif": "Décret législatif n°",
+    },
+    "ar": {
+        "loi": "القانون رقم",
+        "loi_organique": "القانون العضوي رقم",
+        "ordonnance": "الأمر رقم",
+        "decret_presidentiel": "المرسوم الرئاسي رقم",
+        "decret_executif": "المرسوم التنفيذي رقم",
+        "decret_legislatif": "المرسوم التشريعي رقم",
+    },
+}
+_AR_SUFFIXES = {"bis": "مكرر", "ter": "مكرر 2", "quater": "مكرر 3", "quinquies": "مكرر 4"}
+# One run of adjacent citations ("[S1] [S2]", "[S1, S3]【S4】") renders as one parenthesis.
+_CITATION_RUN_RE = re.compile(rf"{_CITATION_RE.pattern}(?:\s*{_CITATION_RE.pattern})*", re.I)
+_DROPPED = "\x00"  # where a citation was removed; it takes the space before it along
+_DROPPED_RE = re.compile(rf"[ \t]*{_DROPPED}")
+
+
+@dataclass(frozen=True)
+class LegalAnswer:
+    """A model reply turned into the ``answers.json`` fields, plus what the verifier needs.
+
+    ``cited`` holds the cited passages in order of first use; ``invalid_labels`` counts labels
+    that named no passage. ``not_found`` is the model's own refusal (``NOT_FOUND``).
+    """
+
+    answer: str
+    citations: list[Citation]
+    passages: list[str]
+    cited: list[Passage] = field(default_factory=list)
+    invalid_labels: int = 0
+    not_found: bool = False
+
+    @property
+    def grounded(self) -> bool:
+        """At least one passage cited, and no label that named nothing."""
+        return bool(self.cited) and not self.invalid_labels and not self.not_found
+
+
+def citation_text(
+    passage: Passage, language: Language, twins: Mapping[str, Passage] | None = None
+) -> str:
+    """How ``passage``'s text is named in ``language``, from metadata only.
+
+    Same language: its ``citation_text``. Otherwise its twin's (looked up by ``twin_id``), else
+    the canonical "type + number" form, else (unnumbered text) its own ``citation_text``.
+    """
+    if passage.language == language:
+        return passage.citation_text
+    twin = twins.get(passage.twin_id) if twins and passage.twin_id else None
+    if twin is not None and twin.language == language:
+        return twin.citation_text
+    name = _TEXT_NAMES[language].get(passage.text_type)
+    if name and passage.text_number:
+        return f"{name} {passage.text_number}"
+    return passage.citation_text
+
+
+def article_reference(article: str, language: Language) -> str:
+    """``"5"`` -> ``art. 5`` / ``المادة 5``; ``"1"`` -> ``art. 1er`` / ``المادة الأولى``."""
+    if language == "fr":
+        return "art. 1er" if article == "1" else f"art. {article}"
+    if article == "1":
+        return "المادة الأولى"
+    number, _, suffix = article.partition(" ")
+    return f"المادة {number} {_AR_SUFFIXES.get(suffix, suffix)}".strip()
+
+
+def render_legal(
+    reply: str,
+    passages: Sequence[Passage],
+    language: Language,
+    twins: Mapping[str, Passage] | None = None,
+) -> LegalAnswer:
+    """Turn the model's labelled reply into the answer text, ``citations`` and ``passages``.
+
+    ``[S1]`` is ``passages[0]``. Adjacent labels become one inline reference such as
+    ``(Loi n° 23-12, art. 5 ; Décret exécutif n° 19-379, art. 3)``. A citation is one
+    (text, article) pair, so both parts of a split article give one citation and two passage
+    IDs; a passage with no article (preamble, annex) is listed in ``passages`` only. A reply
+    starting with ``NOT_FOUND`` keeps no citations: its text (marker removed) is the reason.
+    """
+    uncited = _CITATION_RE.sub(_DROPPED, reply)
+    marker = _NOT_FOUND_RE.match(uncited.replace(_DROPPED, ""))
+    if marker:
+        reason = _NOT_FOUND_RE.sub("", uncited.lstrip(_DROPPED), count=1)
+        return LegalAnswer(_tidy(reason), [], [], not_found=True)
+
+    cited: dict[str, Passage] = {}
+    citations: dict[tuple[str, str], Citation] = {}
+    invalid = 0
+
+    def to_reference(run: re.Match[str]) -> str:
+        nonlocal invalid
+        refs: list[str] = []
+        for group in _CITATION_RE.finditer(run.group(0)):
+            for part in (p.strip() for p in group.group(1).split(",") if p.strip()):
+                label = _LABEL_RE.fullmatch(part)
+                n = int(label.group(1)) if label else 0
+                if not 1 <= n <= len(passages):
+                    invalid += 1
+                    continue
+                passage = passages[n - 1]
+                cited.setdefault(passage.passage_id, passage)
+                text = citation_text(passage, language, twins)
+                if passage.article is None:
+                    ref = text
+                else:
+                    ref = f"{text}{'، ' if language == 'ar' else ', '}"
+                    ref += article_reference(passage.article, language)
+                    key = (text, passage.article)
+                    citations.setdefault(key, Citation(text=text, article=passage.article))
+                if ref not in refs:
+                    refs.append(ref)
+        separator = " ؛ " if language == "ar" else " ; "
+        return f"({separator.join(refs)})" if refs else _DROPPED
+
+    answer = _tidy(_CITATION_RUN_RE.sub(to_reference, reply))
+    return LegalAnswer(
+        answer=answer,
+        citations=list(citations.values()),
+        passages=list(cited),
+        cited=list(cited.values()),
+        invalid_labels=invalid,
+    )
+
+
+def _tidy(text: str) -> str:
+    """Remove dropped citations with the space before them; the rest is left as written."""
+    return _DROPPED_RE.sub("", text).strip()
