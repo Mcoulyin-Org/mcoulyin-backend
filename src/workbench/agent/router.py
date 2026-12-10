@@ -2,7 +2,8 @@
 
 The runner and the UI both call this and nothing else, so it carries the "always a valid
 record" promise: whatever goes wrong inside an agent, the caller gets a refused record and a
-trace that says why. The question, document and brief agents are stubs for now and refuse.
+trace that says why. Questions go to the Q&A agent once ``deps.configure`` has run; the
+document and brief agents are stubs for now and refuse.
 """
 
 import time
@@ -11,6 +12,8 @@ from pathlib import Path
 
 import structlog
 
+from workbench.agent.deps import AgentDeps, configured
+from workbench.agent.qa import answer_question
 from workbench.legal.models import AnswerRecord, Language, Task, TaskKind, Trace
 from workbench.text.lang import detect_language
 
@@ -23,12 +26,16 @@ REFUSAL_UNAVAILABLE: dict[Language, str] = {
     "fr": "Cette tâche ne peut pas être traitée pour le moment.",
     "ar": "لا يمكن معالجة هذه المهمة في الوقت الحالي.",
 }
+REFUSAL_NOT_CONFIGURED: dict[Language, str] = {
+    "fr": "Le service n'est pas configuré : la tâche n'a pas pu être traitée.",
+    "ar": "الخدمة غير مهيأة: تعذرت معالجة المهمة.",
+}
 REFUSAL_ERROR: dict[Language, str] = {
     "fr": "Une erreur interne a empêché de traiter cette tâche.",
     "ar": "حال خطأ داخلي دون معالجة هذه المهمة.",
 }
 
-Agent = Callable[[Task, Trace, Path | None], Awaitable[AnswerRecord]]
+Agent = Callable[[Task, Trace, Path | None, AgentDeps | None], Awaitable[AnswerRecord]]
 
 
 def task_language(task: Task) -> Language:
@@ -40,24 +47,39 @@ def task_language(task: Task) -> Language:
     return "ar" if text and detect_language(text) == "ar" else "fr"
 
 
-async def _not_ready(task: Task, trace: Trace, base_dir: Path | None) -> AnswerRecord:
+async def _not_ready(
+    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
+) -> AnswerRecord:
     trace.add("answer", f"No {task.kind} agent yet: refused")
     trace.outcome = "refused"
     return AnswerRecord.refusal(task.id, REFUSAL_UNAVAILABLE[trace.language])
 
 
+async def _question(
+    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
+) -> AnswerRecord:
+    if deps is None:
+        trace.add("error", "No retriever or LLM configured: refused")
+        trace.outcome = "fallback"
+        return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
+    return await answer_question(task, trace, deps)
+
+
 AGENTS: dict[TaskKind, Agent] = {
-    "question": _not_ready,
+    "question": _question,
     "document": _not_ready,
     "brief": _not_ready,
 }
 
 
-async def solve(task: Task, *, base_dir: Path | None = None) -> tuple[AnswerRecord, Trace]:
+async def solve(
+    task: Task, *, base_dir: Path | None = None, deps: AgentDeps | None = None
+) -> tuple[AnswerRecord, Trace]:
     """Solve one task. Never raises: any failure becomes a refused record.
 
     ``base_dir`` is the task file's directory; a document task's ``files/…`` path is resolved
-    against it (the current directory when None).
+    against it (the current directory when None). ``deps`` defaults to what
+    ``workbench.agent.configure`` set.
     """
     start = time.perf_counter()
     try:
@@ -67,7 +89,7 @@ async def solve(task: Task, *, base_dir: Path | None = None) -> tuple[AnswerReco
         language = "fr"
     trace = Trace(task_id=task.id, task_kind=task.kind, language=language, model=NO_MODEL)
     try:
-        record = await AGENTS[task.kind](task, trace, base_dir)
+        record = await AGENTS[task.kind](task, trace, base_dir, deps or configured())
         if record.id != task.id:
             raise ValueError(f"agent returned a record for {record.id!r}")
     except Exception as exc:

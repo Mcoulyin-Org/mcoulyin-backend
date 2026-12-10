@@ -39,7 +39,7 @@ def test_english_tasks_are_answered_in_french():
 
 
 async def test_an_agent_crash_becomes_a_refusal_in_the_task_language(monkeypatch):
-    async def boom(task, trace, base_dir):
+    async def boom(task, trace, base_dir, deps):
         raise RuntimeError("parser exploded")
 
     monkeypatch.setitem(solve_module.AGENTS, "question", boom)
@@ -51,7 +51,7 @@ async def test_an_agent_crash_becomes_a_refusal_in_the_task_language(monkeypatch
 
 
 async def test_a_record_for_the_wrong_task_is_replaced(monkeypatch):
-    async def confused(task, trace, base_dir):
+    async def confused(task, trace, base_dir, deps):
         return AnswerRecord.refusal("someone-else", "…")
 
     monkeypatch.setitem(solve_module.AGENTS, "question", confused)
@@ -61,7 +61,7 @@ async def test_a_record_for_the_wrong_task_is_replaced(monkeypatch):
 
 
 async def test_trace_totals_sum_the_steps(monkeypatch):
-    async def two_calls(task, trace, base_dir):
+    async def two_calls(task, trace, base_dir, deps):
         trace.add("search", "Search", llm_calls=1)
         trace.add("answer", "Answer", llm_calls=1)
         return AnswerRecord.refusal(task.id, "…")
