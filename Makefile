@@ -9,7 +9,7 @@ FAST_TESTS  := not ocr and not tokenizer and not embedder and not reranker
 MODEL_TESTS := ocr or tokenizer or embedder or reranker
 
 .PHONY: help dev env install up down restart logs ps health ingest ask stream docs models \
-        test test-models lint format check eval clean reset
+        test test-models lint format check eval clean reset scrape
 
 help: ## List the commands
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -57,6 +57,11 @@ stream: ## Stream an answer (SSE): make stream Q="..."
 
 docs: ## List indexed documents
 	@curl -sS $(API_URL)/api/v1/documents -H "X-Admin-Key: $$(grep '^ADMIN_API_KEY=' .env | cut -d= -f2-)" | python3 -m json.tool
+
+## --- Corpus -----------------------------------------------------------------
+
+scrape: ## Download the JO PDFs (FR + AR, 2020-2026) into data/pdf, resumable
+	uv run python scripts/jo_scrape.py
 
 ## --- Develop ----------------------------------------------------------------
 
