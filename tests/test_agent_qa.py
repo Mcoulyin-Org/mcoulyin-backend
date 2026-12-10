@@ -57,12 +57,14 @@ async def retriever(tmp_path):
     await retriever.client.close()
 
 
-def deps(retriever, llm, *, rewrite=True):
+def deps(retriever, llm, *, rewrite=True, verify=False):
+    """The loop's tests script no verifier reply; ``test_agent_verify.py`` covers it."""
     return AgentDeps(
         retriever=retriever,
         generator=llm,
         rewriter=QueryRewriter(timeout_s=5) if rewrite else None,
         model="fake/model",
+        verify=verify,
     )
 
 

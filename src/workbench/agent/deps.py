@@ -25,6 +25,7 @@ class AgentDeps:
     rewriter: QueryRewriter | None = None  # None: retrieve with the question as asked
     rewrite_generator: Generator | None = None  # cheaper model for the rewrite; None: generator
     model: str = "unknown/unknown"  # "provider/model", written to the trace
+    verify: bool = True  # check each cited claim against its passages (1 call); off for A/B
 
 
 _deps: AgentDeps | None = None

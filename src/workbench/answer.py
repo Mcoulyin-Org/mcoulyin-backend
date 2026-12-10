@@ -319,6 +319,26 @@ class LegalAnswer:
         return bool(self.cited) and not self.invalid_labels and not self.not_found
 
 
+def cited_labels(text: str, count: int) -> list[int]:
+    """The valid ``[S#]`` labels in ``text`` (1-based, at most ``count``), in order, once each.
+
+    Same parsing as ``render_legal``, so a claim's labels are the ones its reference shows.
+    """
+    labels: list[int] = []
+    for group in _CITATION_RE.finditer(text):
+        for part in (p.strip() for p in group.group(1).split(",")):
+            label = _LABEL_RE.fullmatch(part)
+            n = int(label.group(1)) if label else 0
+            if 1 <= n <= count and n not in labels:
+                labels.append(n)
+    return labels
+
+
+def strip_labels(text: str) -> str:
+    """``text`` without its ``[S#]`` labels (the space before each one goes too)."""
+    return _tidy(_CITATION_RE.sub(_DROPPED, text))
+
+
 def citation_text(
     passage: Passage, language: Language, twins: Mapping[str, Passage] | None = None
 ) -> str:
