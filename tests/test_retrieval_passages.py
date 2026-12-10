@@ -87,3 +87,18 @@ async def test_twins_and_lookup_by_id(retriever):
     found = await retriever.get([art5.passage_id, "f2025090.loi-25-9001.art99.0"])
     assert found == {art5.passage_id: art5}
     assert await retriever.get([]) == {}
+
+
+async def test_lookup_fetches_named_articles_without_a_search(retriever):
+    found = await retriever.lookup(["loi-25-9001"], ["20", "12 bis"], "fr")
+    assert [p.passage_id for p in found] == [
+        "f2025090.loi-25-9001.art20.0",
+        "f2025090.loi-25-9001.art20.1",
+        "f2025090.loi-25-9001.art12bis.0",
+    ]
+    both = await retriever.lookup(["loi-25-9001"], ["5"])
+    assert {p.language for p in both} == {"fr", "ar"}
+    # French only: no Arabic version to fetch, the caller then asks without a language
+    assert await retriever.lookup(["arr-20251113-1"], ["2"], "ar") == []
+    assert await retriever.lookup(["loi-25-9001"], []) == []
+    assert await retriever.lookup(["loi-25-9001"], ["99"], "fr") == []
