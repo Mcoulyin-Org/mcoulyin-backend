@@ -183,3 +183,27 @@ def test_dense_mean_pooling_and_prefixes(embedder_dir):
     assert [f["input_ids"].tolist() for f in session.feeds] == [[[1, 2]], [[3, 2]]]
     # only the first token is non-zero: the mean has the same direction as CLS here
     assert doc[:2] == pytest.approx([0.6, 0.8]) and query[:2] == pytest.approx([0.6, 0.8])
+
+
+def test_dense_last_pooling_and_position_ids(embedder_dir):
+    class LastTokenSession(FakeSession):
+        def get_inputs(self):
+            return [
+                SimpleNamespace(name="input_ids"),
+                SimpleNamespace(name="attention_mask"),
+                SimpleNamespace(name="position_ids"),
+            ]
+
+        def run(self, outputs, feed):
+            self.feeds.append(feed)
+            batch, seq = feed["input_ids"].shape
+            hidden = np.zeros((batch, seq, 8), dtype=np.float32)
+            hidden[:, -1, :2] = [6.0, 8.0]  # distinct signal on the last token only
+            return [hidden]
+
+    session = LastTokenSession()
+    spec = _spec(embedder_dir, pooling="last", query_prefix="le ")
+    enc = OnnxDenseEncoder(spec, embedder_dir, session=session)
+    vec = enc.embed_query("club")
+    assert vec[:2] == pytest.approx([0.6, 0.8])
+    assert session.feeds[0]["position_ids"].tolist() == [[0, 1]]
