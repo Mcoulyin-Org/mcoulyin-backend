@@ -21,7 +21,7 @@ it says so in the user's language and lists the passages as sources (I2, I3, I4)
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from workbench.legal.models import Citation, Language, Passage
 from workbench.messages import NO_ANSWER, UNAVAILABLE
@@ -373,6 +373,8 @@ def render_legal(
     passages: Sequence[Passage],
     language: Language,
     twins: Mapping[str, Passage] | None = None,
+    *,
+    placeholders: bool = False,
 ) -> LegalAnswer:
     """Turn the model's labelled reply into the answer text, ``citations`` and ``passages``.
 
@@ -381,7 +383,23 @@ def render_legal(
     (text, article) pair, so both parts of a split article give one citation and two passage
     IDs; a passage with no article (preamble, annex) is listed in ``passages`` only. A reply
     starting with ``NOT_FOUND`` keeps no citations: its text (marker removed) is the reason.
+
+    ``placeholders``: a bracket that holds no label (``[NOM DE L'EMPLOYEUR]``, ``[DATE]``) is
+    kept as written instead of being dropped as an invalid citation. Drafts need it.
     """
+    if placeholders:
+        kept: list[str] = []
+
+        def hold(group: re.Match[str]) -> str:
+            parts = [p.strip() for p in group.group(1).split(",")]
+            if all(_LABEL_RE.fullmatch(p) for p in parts if p) and any(parts):
+                return group.group(0)
+            kept.append(group.group(0))
+            return f"\ue000{len(kept) - 1}\ue001"
+
+        held = render_legal(_CITATION_RE.sub(hold, reply), passages, language, twins)
+        restore = re.compile("\ue000(\\d+)\ue001")
+        return replace(held, answer=restore.sub(lambda m: kept[int(m.group(1))], held.answer))
     uncited = _CITATION_RE.sub(_DROPPED, reply)
     marker = _NOT_FOUND_RE.match(uncited.replace(_DROPPED, ""))
     if marker:
