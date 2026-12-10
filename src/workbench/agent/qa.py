@@ -4,7 +4,8 @@ Bounded: at most ``MAX_ROUNDS`` retrieval rounds and ``MAX_LLM_CALLS`` LLM calls
 One optional rewrite call gives a standalone query and its FR/AR/EN translations (each one a
 dense arm). A question that names a text ("décret exécutif n° 19-379") is searched in that text
 first. The answer call sees whole articles; a ``NOT_FOUND`` after a filtered round earns one
-unfiltered round. The model only picks ``[S#]`` labels: ``render_legal`` writes the citations.
+unfiltered round. The verifier then drops the claims their passages do not state (one call).
+The model only picks ``[S#]`` labels: ``render_legal`` writes the citations.
 """
 
 import re
@@ -13,7 +14,8 @@ import time
 import structlog
 
 from workbench.agent.deps import AgentDeps, Generator
-from workbench.answer import render_legal
+from workbench.agent.verify import verify_reply
+from workbench.answer import LegalAnswer, render_legal
 from workbench.legal.models import TYPE_CODES, AnswerRecord, Language, Passage, Task, Trace
 from workbench.llm.client import GenerationResult
 from workbench.llm.prompts import build_qa_prompt
@@ -244,6 +246,10 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
             continue  # a filtered round may have been too narrow: widen
         if not rendered.citations:
             break  # an answer without a citable source is not given (FR-3)
+        if deps.verify and budget.left > 0:
+            rendered = await _verify(deps, result.text or "", passages, twins, trace, budget)
+            if not rendered.citations:
+                continue  # no cited claim held up: widen if a round is left, else refuse
         trace.outcome = "answered"
         return AnswerRecord(
             id=task.id,
@@ -254,6 +260,42 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
         )
     trace.outcome = "refused"
     return AnswerRecord.refusal(task.id, reason)
+
+
+async def _verify(
+    deps: AgentDeps,
+    reply: str,
+    passages: list[Passage],
+    twins: dict[str, Passage],
+    trace: Trace,
+    budget: _Budget,
+) -> LegalAnswer:
+    """Drop the claims their passages do not state, then render what is left."""
+    started = time.perf_counter()
+    checked = await verify_reply(
+        reply, passages, lambda system, user: budget.call(deps.generator, system, user)
+    )
+    rendered = render_legal(checked.reply, passages, trace.language, twins)
+    if checked.error:
+        title = f"Verify: skipped ({checked.error}), answer kept"
+    elif checked.dropped:
+        title = f"Verify: dropped {len(checked.dropped)} of {checked.checked} claim(s)"
+    else:
+        title = f"Verify: all {checked.checked} claim(s) supported"
+    trace.add(
+        "verify",
+        title,
+        detail={
+            "checked": checked.checked,
+            "dropped": checked.dropped,
+            "error": checked.error,
+            "citations": [c.model_dump() for c in rendered.citations],
+        },
+        passages=rendered.passages,
+        llm_calls=checked.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    return rendered
 
 
 def _ms(start: float) -> int:

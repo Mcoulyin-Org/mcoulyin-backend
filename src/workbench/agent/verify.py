@@ -1,0 +1,136 @@
+"""The verifier: drop the claims of a reply that their cited passages do not state (PRD FR-3).
+
+Works on the model's raw reply, before rendering. The reply is cut into claims (sentences or
+list lines) with the ``[S#]`` labels each one carries; one LLM call judges every labelled claim
+against the passages it cites; unsupported claims are removed. Unlabelled lines (an intro, a
+transition) are kept: they cite nothing, so they put no citation at risk.
+
+It fails open: an unusable verdict keeps the reply as it was. A false refusal costs as much as a
+wrong citation, and the renderer already guarantees every citation names a retrieved passage.
+"""
+
+import json
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+
+from workbench.answer import cited_labels, strip_labels
+from workbench.legal.models import Passage
+from workbench.llm.client import GenerationResult, GenerationUsage
+from workbench.llm.prompts import build_verify_prompt
+
+Call = Callable[[str, str], Awaitable[GenerationResult]]
+
+# A claim ends at a sentence end followed by spaces, or at a line break (list items).
+_BOUNDARY = re.compile(r"(?<=[.!?؟])[ \t]+|\n+")
+_LEADING_LABELS = re.compile(r"^\s*(?:[\[【［][^\[\]【】［］]*[\]】］]\s*)+")
+_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+_TRUE = {"true", "yes", "oui", "supported", "1"}
+_FALSE = {"false", "no", "non", "unsupported", "not supported", "0"}
+
+
+@dataclass(frozen=True)
+class Claim:
+    text: str  # as written, labels and trailing whitespace included
+    labels: tuple[int, ...]  # the passages it cites (1-based), leading labels included
+
+
+@dataclass(frozen=True)
+class Verification:
+    reply: str  # the reply with unsupported claims removed (the input when nothing was checked)
+    checked: int  # labelled claims sent to the verifier
+    dropped: list[str] = field(default_factory=list)  # removed claims, labels stripped
+    usage: GenerationUsage = GenerationUsage(llm_calls=0)
+    error: str | None = None  # why the verdict was not applied, if it was not
+
+    @property
+    def kept_any(self) -> bool:
+        return self.checked > len(self.dropped)
+
+
+def split_claims(reply: str, count: int) -> list[Claim]:
+    """Cut ``reply`` into claims; joining their texts gives ``reply`` back.
+
+    A label placed after the full stop ("… 36 mois. [S1] Ensuite …") belongs to the claim
+    before it, not to the next one.
+    """
+    pieces: list[str] = []
+    start = 0
+    for boundary in _BOUNDARY.finditer(reply):
+        pieces.append(reply[start : boundary.end()])
+        start = boundary.end()
+    if start < len(reply):
+        pieces.append(reply[start:])
+    leading = [_LEADING_LABELS.match(piece) for piece in pieces]
+    claims = []
+    for i, piece in enumerate(pieces):
+        body = piece[leading[i].end() :] if leading[i] else piece
+        own = cited_labels(body, count)
+        nxt = leading[i + 1] if i + 1 < len(pieces) else None
+        carried = cited_labels(nxt.group(0), count) if nxt else []
+        claims.append(Claim(piece, tuple(dict.fromkeys([*own, *carried]))))
+    return claims
+
+
+def parse_verdicts(reply: str) -> dict[int, bool] | None:
+    """``{claim id: supported}`` from the verifier's reply, or None when it is unusable."""
+    found = _OBJECT.search(reply or "")
+    if found is None:
+        return None
+    try:
+        data = json.loads(found.group())
+    except json.JSONDecodeError:
+        return None
+    items = data.get("claims") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return None
+    verdicts: dict[int, bool] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        claim_id, value = item.get("id"), item.get("supported")
+        if isinstance(claim_id, str) and claim_id.strip().isdigit():
+            claim_id = int(claim_id)
+        if not isinstance(claim_id, int) or isinstance(claim_id, bool):
+            continue
+        if isinstance(value, bool):
+            verdicts[claim_id] = value
+        elif isinstance(value, str) and value.strip().lower() in _TRUE | _FALSE:
+            verdicts[claim_id] = value.strip().lower() in _TRUE
+    return verdicts or None
+
+
+async def verify_reply(reply: str, passages: Sequence[Passage], call: Call) -> Verification:
+    """Check every labelled claim of ``reply`` against its passages in one call.
+
+    ``passages[0]`` is ``[S1]``, as in the answer prompt. A claim the verdict leaves out is
+    kept. The removed claim keeps any label it carried for the claim before it.
+    """
+    claims = split_claims(reply, len(passages))
+    labelled = [(i, c) for i, c in enumerate(claims) if c.labels]
+    if not labelled:
+        return Verification(reply, 0)
+    cited = sorted({n for _, c in labelled for n in c.labels})
+    system, user = build_verify_prompt(
+        [(k, strip_labels(c.text), c.labels) for k, (_, c) in enumerate(labelled, start=1)],
+        [(n, passages[n - 1]) for n in cited],
+    )
+    result = await call(system, user)
+    if not result.ok:
+        return Verification(reply, len(labelled), usage=result.usage, error=result.error)
+    verdicts = parse_verdicts(result.text or "")
+    if verdicts is None:
+        return Verification(reply, len(labelled), usage=result.usage, error="invalid_verdict")
+    drop = {i for k, (i, _) in enumerate(labelled, start=1) if verdicts.get(k) is False}
+    kept = []
+    for i, claim in enumerate(claims):
+        if i not in drop:
+            kept.append(claim.text)
+        elif leading := _LEADING_LABELS.match(claim.text):  # labels of the claim before it
+            kept.append(leading.group(0))
+    return Verification(
+        reply="".join(kept).strip(),
+        checked=len(labelled),
+        dropped=[strip_labels(claims[i].text) for i in sorted(drop)],
+        usage=result.usage,
+    )
