@@ -163,6 +163,29 @@ async def test_a_compliant_document_lists_what_it_satisfies(retriever):
     assert trace.llm_calls == 3  # nothing flagged: no verifier call
 
 
+async def test_not_applicable_requirements_are_neither_findings_nor_compliant(retriever):
+    verdicts = check(
+        finding(1, "contradicted", "C3", "quarante-huit (48) mois", "Trop long.", "36 mois."),
+        finding(2, "not_applicable"),
+        finding(3, "not_applicable"),
+        finding(4, "not_applicable"),
+    )
+    llm = ScriptedLLM(CLASSIFY, requirements, verdicts, verdict(True))
+    record, _ = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
+    assert record.answer.count("[NON CONFORME]") == 1
+    assert "Points conformes" not in record.answer
+    assert record.citations == [Citation(text="Décret exécutif n° 25-9002", article="3")]
+
+
+async def test_the_checklist_sees_the_document_outline(retriever):
+    llm = ScriptedLLM(CLASSIFY, requirements, DEFECTS, verdict(True, True, True, True))
+    await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
+    classify_system = llm.prompts[0][0]
+    requirements_user = llm.prompts[1][1]
+    assert "written in French" in classify_system
+    assert "Document outline" in requirements_user and "Licenciement" in requirements_user
+
+
 async def test_an_arabic_instruction_gets_an_arabic_report(retriever):
     llm = ScriptedLLM(CLASSIFY, requirements, DEFECTS, verdict(True, True, True, True))
     task = Task(id="d02", document="files/d01_cdd.txt", instruction="تحقق من مطابقة هذا العقد.")

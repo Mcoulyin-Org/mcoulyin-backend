@@ -6,7 +6,12 @@ import pytest
 
 from tests.legal_helpers import passage
 from workbench.answer import leaks_prompt
-from workbench.llm.prompts import LANGUAGE_NAMES, build_qa_prompt
+from workbench.llm.prompts import (
+    LANGUAGE_NAMES,
+    build_classify_prompt,
+    build_qa_prompt,
+    build_requirements_prompt,
+)
 
 ART5 = passage("f2025090.loi-25-9001.art5.0")
 ART20_1 = passage("f2025090.loi-25-9001.art20.1")
@@ -77,3 +82,19 @@ def test_the_model_sees_ascii_digits_while_the_passage_stays_as_printed():
     assert "ثلاثون (30) عضوا يختارون، المادّة 17" in system
     assert "٠" not in system and "١" not in system
     assert mixed.text == printed
+
+
+def test_the_checklist_prompt_covers_procedures_and_forbids_additions():
+    system, user = build_requirements_prompt(
+        "Vérifie ce contrat.", "CDD", "fr", [ART5], outline=[("C5", "Article 4 — Licenciement")]
+    )
+    assert "a procedure that must be followed" in system
+    assert "never add a condition" in system
+    assert "C5: Article 4 — Licenciement" in user
+    _, bare = build_requirements_prompt("Rédige un CDD.", "CDD", "fr", [ART5])
+    assert "Document outline" not in bare  # a draft has no document yet
+
+
+def test_the_document_type_is_asked_in_the_answer_language():
+    system, _ = build_classify_prompt("تحقق من العقد", [("C1", "Objet")], language="ar")
+    assert "written in Arabic" in system

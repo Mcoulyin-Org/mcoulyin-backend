@@ -36,6 +36,8 @@ MAX_REQUIREMENTS = 12
 CHECK_BATCH = 8  # requirements per check call
 
 Status = str  # "satisfied" | "contradicted" | "missing"
+# The prompt also allows "not_applicable": such verdicts are dropped (neither a finding nor a
+# compliant point), like any status not listed here.
 _STATUSES = ("satisfied", "contradicted", "missing")
 
 TEXT: dict[Language, dict[str, str]] = {
@@ -131,7 +133,7 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
     requirements = await list_requirements(
-        deps, budget, instruction, doc_type, language, passages, trace
+        deps, budget, instruction, doc_type, language, passages, trace, clauses
     )
     findings = await check_requirements(
         deps, budget, instruction, doc_type, language, requirements, clauses, trace
@@ -223,7 +225,9 @@ async def _classify(
     deps: AgentDeps, budget: Budget, instruction: str, clauses: list[Clause], trace: Trace
 ) -> tuple[str, list[str]]:
     started = time.perf_counter()
-    system, user = build_classify_prompt(instruction, [(c.id, c.title) for c in clauses])
+    system, user = build_classify_prompt(
+        instruction, [(c.id, c.title) for c in clauses], language=trace.language
+    )
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
     doc_type = str((data or {}).get("doc_type") or "").strip()[:120]
@@ -283,9 +287,13 @@ async def list_requirements(
     language: Language,
     passages: list[Passage],
     trace: Trace,
+    clauses: list[Clause] | None = None,
 ) -> list[Requirement]:
     started = time.perf_counter()
-    system, user = build_requirements_prompt(instruction, doc_type, language, passages)
+    outline = [(c.id, c.title) for c in clauses or []]
+    system, user = build_requirements_prompt(
+        instruction, doc_type, language, passages, outline=outline
+    )
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
     requirements: list[Requirement] = []
