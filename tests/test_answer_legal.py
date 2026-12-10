@@ -144,3 +144,19 @@ def test_the_output_makes_a_valid_answer_record():
         ARRETE.passage_id,
     ]
     assert [c.article for c in record.citations] == ["5", "12 bis", "2"]
+
+
+def test_placeholders_are_kept_when_asked_and_labels_still_render():
+    reply = "Entre [NOM DE L'EMPLOYEUR] et [NOM], pour 24 mois [S1] ; inventé [S9] le [DATE]."
+    out = render_legal(reply, [ART5], "fr", placeholders=True)
+    assert out.answer == (
+        "Entre [NOM DE L'EMPLOYEUR] et [NOM], pour 24 mois (Loi n° 25-9001, art. 5) ; inventé "
+        "le [DATE]."
+    )
+    assert out.invalid_labels == 1 and out.passages == [ART5.passage_id]
+
+
+def test_without_the_flag_a_placeholder_is_an_invalid_label():
+    out = render_legal("Entre [NOM] et 24 mois [S1].", [ART5], "fr")
+    assert out.answer == "Entre et 24 mois (Loi n° 25-9001, art. 5)."
+    assert out.invalid_labels == 1

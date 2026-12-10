@@ -1,0 +1,250 @@
+"""The drafting agent: plan -> retrieve -> requirements -> draft -> self-check -> revise ->
+verify -> render (PRD FR-7).
+
+About 6 LLM calls for at most ``MAX_LLM_CALLS``. The brief's facts are used and its gaps become
+placeholders ("[NOM DE L'EMPLOYEUR]"), listed at the end as assumptions to complete. Each
+obligation sentence of the draft carries ``[S#]`` labels that become "(texte, art.)" from
+passage metadata. The self-check is the check agent's own step run on the draft (FR-6 steps
+4-5); what it flags is fixed in one revision. The verifier then drops obligation sentences their
+passages do not state.
+"""
+
+import time
+from pathlib import Path
+
+from workbench.agent.budget import Budget, json_object
+from workbench.agent.check import (
+    Refuse,
+    Requirement,
+    check_requirements,
+    list_requirements,
+    retrieve_rules,
+)
+from workbench.agent.deps import AgentDeps
+from workbench.agent.document import split_clauses
+from workbench.agent.verify import verify_reply
+from workbench.answer import cited_labels, render_legal, strip_labels
+from workbench.legal.models import AnswerRecord, Language, Passage, Task, Trace
+from workbench.llm.prompts import build_brief_prompt, build_draft_prompt, build_revise_prompt
+
+MAX_LLM_CALLS = 15
+MAX_QUERIES = 6
+
+TEXT: dict[Language, dict[str, str]] = {
+    "fr": {
+        "instruction": "Rédige ce document conformément au droit algérien.",
+        "no_rules": "Les textes du Journal officiel de notre collection ne permettent pas de "
+        "rédiger ce document avec des obligations sourcées.",
+        "unavailable": "Le service de génération est indisponible : le document n'a pas pu "
+        "être rédigé.",
+        "assumptions": "Informations à compléter",
+        "not_found": "Le document est introuvable.",
+        "unreadable": "Le document n'a pas pu être lu.",
+    },
+    "ar": {
+        "instruction": "حرر هذه الوثيقة وفقا للقانون الجزائري.",
+        "no_rules": "لا تسمح نصوص الجريدة الرسمية في مجموعتنا بتحرير هذه الوثيقة بالتزامات "
+        "موثقة المصدر.",
+        "unavailable": "خدمة التوليد غير متاحة: تعذر تحرير الوثيقة.",
+        "assumptions": "معلومات يجب استكمالها",
+        "not_found": "الوثيقة غير موجودة.",
+        "unreadable": "تعذرت قراءة الوثيقة.",
+    },
+}
+
+
+async def draft_document(
+    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps
+) -> AnswerRecord:
+    trace.model = deps.model
+    try:
+        return await _draft(task, trace, deps)
+    except Refuse as stop:
+        trace.outcome = stop.outcome  # type: ignore[assignment]
+        return AnswerRecord.refusal(task.id, TEXT[trace.language][stop.key])
+
+
+async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
+    language = trace.language
+    words = TEXT[language]
+    brief = task.brief or ""
+    instruction = task.instruction or words["instruction"]
+    budget = Budget(trace, MAX_LLM_CALLS)
+
+    doc_type, missing, queries = await _plan(deps, budget, brief, instruction, trace)
+    passages = await retrieve_rules(deps, [instruction, *queries], trace)
+    if not passages:
+        raise Refuse("no_rules")
+    twins = await deps.retriever.twins(passages)
+    requirements = await list_requirements(
+        deps, budget, f"{brief}\n\n{instruction}", doc_type, language, passages, trace
+    )
+    draft = await _write(
+        deps, budget, brief, instruction, doc_type, language, missing, requirements, passages, trace
+    )
+    draft = await _self_check(
+        deps, budget, instruction, doc_type, language, requirements, passages, draft, trace
+    )
+    if deps.verify and budget.left > 0:
+        draft = await _verify(deps, budget, draft, passages, trace)
+
+    rendered = render_legal(draft, passages, language, twins, placeholders=True)
+    if not rendered.citations:
+        raise Refuse("no_rules")
+    answer = rendered.answer
+    if missing:
+        answer += f"\n\n---\n\n**{words['assumptions']}**\n" + "\n".join(f"- {m}" for m in missing)
+    trace.outcome = "answered"
+    return AnswerRecord(
+        id=task.id,
+        answer=answer,
+        refused=False,
+        citations=rendered.citations,
+        passages=rendered.passages,
+    )
+
+
+def _strings(value: object, limit: int, size: int = 300) -> list[str]:
+    items = value if isinstance(value, list) else []
+    out: list[str] = []
+    for item in items:
+        text = item.get("text") if isinstance(item, dict) else item
+        if isinstance(text, str) and text.strip() and text.strip() not in out:
+            out.append(text.strip()[:size])
+    return out[:limit]
+
+
+async def _plan(
+    deps: AgentDeps, budget: Budget, brief: str, instruction: str, trace: Trace
+) -> tuple[str, list[str], list[str]]:
+    """Document type, the facts the brief lacks, and search queries (FR-7 step 1)."""
+    started = time.perf_counter()
+    system, user = build_brief_prompt(brief, instruction)
+    result = await budget.call(deps.generator, system, user)
+    data = json_object(result.text) if result.ok else None
+    doc_type = str((data or {}).get("doc_type") or "").strip()[:120]
+    missing = _strings((data or {}).get("missing"), 15, 200)
+    queries = _strings((data or {}).get("queries"), MAX_QUERIES)
+    trace.add(
+        "plan",
+        f"Plan: {doc_type or 'unknown type'}, {len(missing)} missing fact(s), "
+        f"{len(queries)} search queries"
+        + ("" if data else f" (failed: {result.error or 'invalid reply'})"),
+        detail={
+            "doc_type": doc_type,
+            "parties": _strings((data or {}).get("parties"), 10, 100),
+            "facts": _strings((data or {}).get("facts"), 20, 200),
+            "missing": missing,
+            "queries": queries,
+            "error": None if data else (result.error or "invalid_reply"),
+        },
+        llm_calls=result.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    if not result.ok and result.error in ("not_configured", "providers_exhausted"):
+        raise Refuse("unavailable", "fallback")
+    return doc_type, missing, queries
+
+
+async def _write(
+    deps: AgentDeps,
+    budget: Budget,
+    brief: str,
+    instruction: str,
+    doc_type: str,
+    language: Language,
+    missing: list[str],
+    requirements: list[Requirement],
+    passages: list[Passage],
+    trace: Trace,
+) -> str:
+    started = time.perf_counter()
+    system, user = build_draft_prompt(
+        brief,
+        instruction,
+        doc_type,
+        language,
+        missing,
+        [(r.id, r.text, r.labels) for r in requirements],
+        passages,
+    )
+    result = await budget.call(deps.generator, system, user)
+    draft = (result.text or "").strip() if result.ok else ""
+    labels = cited_labels(draft, len(passages))
+    trace.add(
+        "draft",
+        f"Draft: {len(draft)} chars, {len(labels)} passage(s) cited"
+        if draft
+        else f"Draft failed: {result.error or 'empty reply'}",
+        detail={"chars": len(draft), "labels": labels, "error": result.error},
+        llm_calls=result.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    if not draft:
+        raise Refuse("unavailable", "fallback")
+    return draft
+
+
+async def _self_check(
+    deps: AgentDeps,
+    budget: Budget,
+    instruction: str,
+    doc_type: str,
+    language: Language,
+    requirements: list[Requirement],
+    passages: list[Passage],
+    draft: str,
+    trace: Trace,
+) -> str:
+    """Check the draft against the checklist (FR-6 steps 4-5) and fix it once."""
+    if budget.left <= 2:  # keep calls for the revision and the verifier
+        return draft
+    clauses, _ = split_clauses([(None, strip_labels(draft))])
+    findings = await check_requirements(
+        deps, budget, instruction, doc_type, language, requirements, clauses, trace
+    )
+    problems = [
+        (f.issue or f.requirement.text, f.fix)
+        for f in findings
+        if f.status in ("contradicted", "missing")
+    ]
+    if not problems or budget.left <= 1:
+        return draft
+    started = time.perf_counter()
+    system, user = build_revise_prompt(draft, problems, language, passages)
+    result = await budget.call(deps.generator, system, user)
+    revised = (result.text or "").strip() if result.ok else ""
+    keep = bool(revised) and bool(cited_labels(revised, len(passages)))
+    trace.add(
+        "draft",
+        f"Revise: {len(problems)} problem(s) fixed"
+        if keep
+        else f"Revise failed ({result.error or 'no labels left'}): first draft kept",
+        detail={"problems": [issue for issue, _ in problems], "error": result.error},
+        llm_calls=result.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    return revised if keep else draft
+
+
+async def _verify(
+    deps: AgentDeps, budget: Budget, draft: str, passages: list[Passage], trace: Trace
+) -> str:
+    started = time.perf_counter()
+    checked = await verify_reply(
+        draft, passages, lambda system, user: budget.call(deps.generator, system, user)
+    )
+    trace.add(
+        "verify",
+        f"Verify: skipped ({checked.error}), draft kept"
+        if checked.error
+        else f"Verify: dropped {len(checked.dropped)} of {checked.checked} sourced sentence(s)",
+        detail={"checked": checked.checked, "dropped": checked.dropped, "error": checked.error},
+        llm_calls=checked.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    return checked.reply
+
+
+def _ms(start: float) -> int:
+    return int((time.perf_counter() - start) * 1000)

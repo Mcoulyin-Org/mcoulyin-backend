@@ -2,8 +2,8 @@
 
 The runner and the UI both call this and nothing else, so it carries the "always a valid
 record" promise: whatever goes wrong inside an agent, the caller gets a refused record and a
-trace that says why. Questions go to the Q&A agent and documents to the check agent once
-``deps.configure`` has run; the brief agent is a stub for now and refuses.
+trace that says why. Once ``deps.configure`` has run, questions go to the Q&A agent, documents
+to the check agent and briefs to the drafting agent; until then every task is refused.
 """
 
 import time
@@ -14,19 +14,16 @@ import structlog
 
 from workbench.agent.check import check_document
 from workbench.agent.deps import AgentDeps, configured
+from workbench.agent.draft import draft_document
 from workbench.agent.qa import answer_question
 from workbench.legal.models import AnswerRecord, Language, Task, TaskKind, Trace
 from workbench.text.lang import detect_language
 
 log = structlog.get_logger(__name__)
 
-# No LLM call was made: the stubs answer without one.
+# The trace's model until an agent that calls the LLM sets it.
 NO_MODEL = "none/none"
 
-REFUSAL_UNAVAILABLE: dict[Language, str] = {
-    "fr": "Cette tâche ne peut pas être traitée pour le moment.",
-    "ar": "لا يمكن معالجة هذه المهمة في الوقت الحالي.",
-}
 REFUSAL_NOT_CONFIGURED: dict[Language, str] = {
     "fr": "Le service n'est pas configuré : la tâche n'a pas pu être traitée.",
     "ar": "الخدمة غير مهيأة: تعذرت معالجة المهمة.",
@@ -48,38 +45,29 @@ def task_language(task: Task) -> Language:
     return "ar" if text and detect_language(text) == "ar" else "fr"
 
 
-async def _not_ready(
-    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
-) -> AnswerRecord:
-    trace.add("answer", f"No {task.kind} agent yet: refused")
-    trace.outcome = "refused"
-    return AnswerRecord.refusal(task.id, REFUSAL_UNAVAILABLE[trace.language])
+def _configured_only(agent: Agent) -> Agent:
+    """Refuse (``fallback``) when no retriever or LLM is configured, else run ``agent``."""
+
+    async def run(
+        task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
+    ) -> AnswerRecord:
+        if deps is None:
+            trace.add("error", "No retriever or LLM configured: refused")
+            trace.outcome = "fallback"
+            return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
+        return await agent(task, trace, base_dir, deps)
+
+    return run
 
 
-async def _question(
-    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
-) -> AnswerRecord:
-    if deps is None:
-        trace.add("error", "No retriever or LLM configured: refused")
-        trace.outcome = "fallback"
-        return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
+async def _question(task: Task, trace: Trace, base_dir: Path | None, deps) -> AnswerRecord:
     return await answer_question(task, trace, deps)
 
 
-async def _document(
-    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
-) -> AnswerRecord:
-    if deps is None:
-        trace.add("error", "No retriever or LLM configured: refused")
-        trace.outcome = "fallback"
-        return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
-    return await check_document(task, trace, base_dir, deps)
-
-
 AGENTS: dict[TaskKind, Agent] = {
-    "question": _question,
-    "document": _document,
-    "brief": _not_ready,
+    "question": _configured_only(_question),
+    "document": _configured_only(check_document),
+    "brief": _configured_only(draft_document),
 }
 
 

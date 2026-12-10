@@ -97,7 +97,7 @@ class Finding:
     fix: str
 
 
-class _Refuse(Exception):
+class Refuse(Exception):
     """Stop the check with a refusal: ``key`` names the reason in ``TEXT``."""
 
     def __init__(self, key: str, outcome: str = "refused") -> None:
@@ -113,7 +113,7 @@ async def check_document(
     trace.model = deps.model
     try:
         return await _check(task, trace, base_dir, deps)
-    except _Refuse as stop:
+    except Refuse as stop:
         trace.outcome = stop.outcome  # type: ignore[assignment]
         return AnswerRecord.refusal(task.id, TEXT[language][stop.key])
 
@@ -126,14 +126,14 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
 
     clauses, cut = await _read(task, base_dir, deps, trace)
     doc_type, queries = await _classify(deps, budget, instruction, clauses, trace)
-    passages = await _retrieve(deps, [instruction, *queries], trace)
+    passages = await retrieve_rules(deps, [instruction, *queries], trace)
     if not passages:
-        raise _Refuse("no_rules")
+        raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
-    requirements = await _requirements(
+    requirements = await list_requirements(
         deps, budget, instruction, doc_type, language, passages, trace
     )
-    findings = await _check_all(
+    findings = await check_requirements(
         deps, budget, instruction, doc_type, language, requirements, clauses, trace
     )
     findings = await _verify(deps, budget, findings, passages, trace)
@@ -141,7 +141,7 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
     flagged = [f for f in findings if f.status != "satisfied"]
     satisfied = [f for f in findings if f.status == "satisfied"]
     if not flagged and not satisfied:
-        raise _Refuse("unavailable", "fallback")
+        raise Refuse("unavailable", "fallback")
     lines = [
         (words["header"] if flagged else words["clean"]).format(
             doc_type=doc_type or "—", count=len(flagged)
@@ -195,17 +195,17 @@ async def _read(
     path = (base_dir or Path.cwd()) / (task.document or "")
     if not path.is_file():
         trace.add("error", f"Document not found: {task.document}")
-        raise _Refuse("not_found")
+        raise Refuse("not_found")
     try:
         pages = await (deps.read_document or read_document)(path)
     except Exception as exc:  # unreadable, encrypted, OCR missing: refuse, never crash
         log.warning("check.read_failed", task_id=task.id, error=type(exc).__name__)
         trace.add("error", f"Document unreadable: {type(exc).__name__}")
-        raise _Refuse("unreadable") from exc
+        raise Refuse("unreadable") from exc
     clauses, cut = split_clauses(pages)
     if not clauses:
         trace.add("error", "Document has no readable text")
-        raise _Refuse("unreadable")
+        raise Refuse("unreadable")
     trace.add(
         "read",
         f"Read {path.name}: {len(clauses)} clause(s)" + (" (cut: too long)" if cut else ""),
@@ -247,11 +247,11 @@ async def _classify(
         duration_ms=_ms(started),
     )
     if not result.ok and result.error in ("not_configured", "providers_exhausted"):
-        raise _Refuse("unavailable", "fallback")
+        raise Refuse("unavailable", "fallback")
     return doc_type, queries
 
 
-async def _retrieve(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
+async def retrieve_rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
     started = time.perf_counter()
     hits = {}
     for query in queries:
@@ -275,7 +275,7 @@ def _labels(sources: object, count: int) -> tuple[int, ...]:
     return tuple(cited_labels(text, count))
 
 
-async def _requirements(
+async def list_requirements(
     deps: AgentDeps,
     budget: Budget,
     instruction: str,
@@ -317,13 +317,13 @@ async def _requirements(
         duration_ms=_ms(started),
     )
     if not requirements:
-        raise _Refuse(
+        raise Refuse(
             "no_rules" if result.ok else "unavailable", "refused" if result.ok else "fallback"
         )
     return requirements
 
 
-async def _check_all(
+async def check_requirements(
     deps: AgentDeps,
     budget: Budget,
     instruction: str,
