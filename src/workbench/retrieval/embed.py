@@ -90,6 +90,7 @@ class OnnxDenseEncoder:
         threads: int = 4,
         max_length: int = 512,
         dim: int | None = None,
+        providers: Sequence[str] | None = None,
         session: Any = None,  # tests inject a fake with get_inputs() / run()
     ) -> None:
         if dim is not None and dim != spec.dim:
@@ -107,7 +108,9 @@ class OnnxDenseEncoder:
             options.intra_op_num_threads = threads
             options.inter_op_num_threads = 1
             session = ort.InferenceSession(
-                str(onnx_path), options, providers=["CPUExecutionProvider"]
+                str(onnx_path),
+                options,
+                providers=list(providers) if providers is not None else ["CPUExecutionProvider"],
             )
         self._session = session
         self._inputs = {i.name for i in session.get_inputs()}
@@ -129,14 +132,24 @@ class OnnxDenseEncoder:
             "input_ids": ids,
             "attention_mask": np.ones_like(ids),
             "token_type_ids": np.zeros_like(ids),  # BERT-style exports (e5) ask for it
+            "position_ids": np.arange(ids.shape[1], dtype=np.int64)[None, :],  # Qwen3/Harrier
         }
         try:
             hidden = self._session.run(None, {k: v for k, v in feed.items() if k in self._inputs})
         except _ORT_ERRORS as exc:
             raise EmbeddingError(f"embedding model failed: {type(exc).__name__}") from exc
-        states = np.asarray(hidden[0][0], dtype=np.float32)
-        # No padding (one sequence per run): the mean over every token is the masked mean.
-        pooled = states.mean(axis=0) if self._spec.pooling == "mean" else states[0]
+        raw = np.asarray(hidden[0], dtype=np.float32)
+        if raw.ndim == 2:
+            pooled = raw[0]  # pre-pooled sentence_embedding output (batch, dim)
+        else:
+            states = raw[0]  # (seq, dim)
+            # No padding (one sequence per run): mean/cls/last are exact over the sequence.
+            if self._spec.pooling == "mean":
+                pooled = states.mean(axis=0)
+            elif self._spec.pooling == "last":
+                pooled = states[-1]
+            else:
+                pooled = states[0]
         norm = float(np.linalg.norm(pooled))
         return (pooled / norm if norm > 0 else pooled).tolist()
 

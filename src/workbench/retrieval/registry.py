@@ -18,8 +18,8 @@ class EmbedderSpec:
     onnx_sha256: str
     tokenizer_sha256: str
     dim: int
-    pooling: Literal["cls", "mean"]
-    query_prefix: str = ""  # e5: "query: " / "passage: "
+    pooling: Literal["cls", "mean", "last"]
+    query_prefix: str = ""  # e5: "query: " / "passage: "; harrier: "Instruct: ...\nQuery: "
     passage_prefix: str = ""
 
     def url(self, filename: str) -> str:
@@ -71,6 +71,22 @@ E5_SMALL = EmbedderSpec(
     passage_prefix="passage: ",
 )
 
+# Microsoft Harrier-OSS-v1-0.6B (Qwen3-0.6B backbone, MIT, 1024d, MTEB Multilingual v2 ~69.0).
+# Single-file INT8 ONNX export; requires instruction prefix on queries and last-token pooling.
+HARRIER_06B = EmbedderSpec(
+    repo="tss-deposium/harrier-oss-v1-0.6b-onnx-int8",
+    revision="e58de5aef4402deb2f0c6cf214ed3d3abe511f2b",
+    onnx_file="onnx/model.onnx",
+    onnx_sha256="4d21e14c9cdf311885e943235f63735495511f260876e19d34afb78a9c612816",
+    tokenizer_sha256="def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+    dim=1024,
+    pooling="last",
+    query_prefix=(
+        "Instruct: Given a web search query, retrieve relevant passages that answer "
+        "the query\nQuery: "
+    ),
+)
+
 DEFAULT_EMBEDDER = "BAAI/bge-m3"
 # Chunk sizes are counted in granite tokens, whatever the embedder: cutting with bge-m3's tokenizer
 # instead lost 5 of 111 eval questions (eval/results/README.md, 2026-10-13).
@@ -81,6 +97,8 @@ EMBEDDERS: dict[str, EmbedderSpec] = {
     GRANITE_R2.repo: GRANITE_R2,
     "BAAI/bge-m3": BGE_M3,
     BGE_M3.repo: BGE_M3,
+    "microsoft/harrier-oss-v1-0.6b": HARRIER_06B,
+    HARRIER_06B.repo: HARRIER_06B,
     GRANITE_97M_R2.repo: GRANITE_97M_R2,
     "intfloat/multilingual-e5-small": E5_SMALL,
     E5_SMALL.repo: E5_SMALL,
