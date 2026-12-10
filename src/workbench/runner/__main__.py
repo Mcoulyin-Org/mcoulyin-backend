@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from workbench.runner.bootstrap import configured_agents
 from workbench.runner.engine import run_file
 from workbench.runner.settings import RunnerSettings
 
@@ -26,30 +27,75 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override RUN_DEADLINE_MIN (minutes)",
     )
+    parser.add_argument(
+        "--passages",
+        type=Path,
+        default=None,
+        help="Index passages JSONL file/dir into in-memory Qdrant instead of connecting to Qdrant",
+    )
+    parser.add_argument("--qdrant-url", default=None, help="Override QDRANT_URL")
+    parser.add_argument("--collection", default=None, help="Override RUN_PASSAGES_COLLECTION")
+    parser.add_argument("--record", type=Path, default=None, help="Record LLM replies to DIR")
+    parser.add_argument("--replay", type=Path, default=None, help="Replay LLM replies from DIR")
+    parser.add_argument("--no-verify", action="store_true", help="Disable claim verifier (A/B)")
+    parser.add_argument(
+        "--no-bootstrap",
+        action="store_true",
+        help="Skip configuring retriever/gateway (refuses all tasks safely)",
+    )
     parser.add_argument("--report", type=Path, default=None, help="Path for run_report.md")
     parser.add_argument("--no-resume", action="store_true", help="Ignore any existing checkpoint")
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
-    base = RunnerSettings()
-    updates = {}
-    if args.workers is not None:
-        updates["workers"] = args.workers
-    if args.deadline_min is not None:
-        updates["deadline_min"] = args.deadline_min
-    settings = base.model_copy(update=updates) if updates else base
-
-    summary = asyncio.run(
-        run_file(
+async def _run_cli(args: argparse.Namespace, settings: RunnerSettings):
+    if args.no_bootstrap:
+        return await run_file(
             args.tasks,
             args.answers,
             settings=settings,
             resume=not args.no_resume,
             report_path=args.report,
         )
-    )
+    async with configured_agents(
+        runner_settings=settings,
+        passages_path=args.passages,
+        qdrant_url=args.qdrant_url,
+        collection=args.collection,
+        record_dir=args.record,
+        replay_dir=args.replay,
+    ):
+        return await run_file(
+            args.tasks,
+            args.answers,
+            settings=settings,
+            resume=not args.no_resume,
+            report_path=args.report,
+        )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if not args.tasks.is_file():
+        print(f"ERROR: tasks file not found: {args.tasks}", file=sys.stderr)
+        return 2
+    if args.record and args.replay:
+        print("ERROR: --record and --replay cannot be used together", file=sys.stderr)
+        return 2
+
+    base = RunnerSettings()
+    updates: dict[str, object] = {}
+    if args.workers is not None:
+        updates["workers"] = args.workers
+    if args.deadline_min is not None:
+        updates["deadline_min"] = args.deadline_min
+    if args.collection is not None:
+        updates["passages_collection"] = args.collection
+    if args.no_verify:
+        updates["verify"] = False
+    settings = base.model_copy(update=updates) if updates else base
+
+    summary = asyncio.run(_run_cli(args, settings))
     print(
         f"Wrote {summary.output_path} ({summary.total} tasks: "
         f"{summary.answered} answered, {summary.refused} refused, "
