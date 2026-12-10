@@ -3,9 +3,10 @@
 Bounded: at most ``MAX_ROUNDS`` retrieval rounds and ``MAX_LLM_CALLS`` LLM calls per question.
 One optional rewrite call gives a standalone query and its FR/AR/EN translations (each one a
 dense arm). A question that names a text ("décret exécutif n° 19-379") is searched in that text
-first. The answer call sees whole articles; a ``NOT_FOUND`` after a filtered round earns one
-unfiltered round. The verifier then drops the claims their passages do not state (one call).
-The model only picks ``[S#]`` labels: ``render_legal`` writes the citations.
+first, and the articles it names ("art. 16") are fetched by metadata and put first. The answer
+call sees whole articles; a ``NOT_FOUND`` after a filtered round earns one unfiltered round.
+The verifier then drops the claims their passages do not state (one call). The model only
+picks ``[S#]`` labels: ``render_legal`` writes the citations.
 """
 
 import re
@@ -94,6 +95,36 @@ def named_texts(question: str) -> tuple[str, ...]:
     return tuple(keys)
 
 
+# An article named in the question: "article 16", "art. 5 bis", "article 1er", "articles 3 et 5",
+# "المادة 16", "المادة 5 مكرر", "المادة الأولى".
+_SUFFIX = r"(?:\s+(bis|ter|quater|مكرر))?"
+_FR_ARTICLE_RE = re.compile(
+    rf"\bart(?:icles?|s?\.|s?\b)\s*((?:\d{{1,4}}(?:\s*(?:er|ère))?{_SUFFIX}(?:\s*(?:,|et)\s*)?)+)",
+    re.IGNORECASE,
+)
+_AR_ARTICLE_RE = re.compile(
+    rf"(?:ال)?(?:مادة|مواد)\s*((?:(?:\d{{1,4}}|الأولى|الاولى){_SUFFIX}(?:\s*(?:،|,|و)\s*)?)+)"
+)
+_ONE_ARTICLE_RE = re.compile(rf"(\d{{1,4}}|الأولى|الاولى)(?:\s*(?:er|ère))?{_SUFFIX}", re.I)
+_ARABIC_MARKS = re.compile("[\u064b-\u0652\u0640]")  # harakat, shadda, tatweel
+
+
+def named_articles(question: str) -> tuple[str, ...]:
+    """Article numbers a question names, as passages store them: ``"16"``, ``"5 bis"``.
+
+    Like ``named_texts``, only a search filter: the citation still comes from the passage.
+    """
+    text = _ARABIC_MARKS.sub("", question.translate(_ARABIC_DIGITS))
+    found: dict[str, None] = {}
+    for pattern in (_FR_ARTICLE_RE, _AR_ARTICLE_RE):
+        for group in pattern.finditer(text):
+            for one in _ONE_ARTICLE_RE.finditer(group.group(1)):
+                number = "1" if one.group(1) in ("الأولى", "الاولى") else str(int(one.group(1)))
+                suffix = (one.group(2) or "").lower().replace("مكرر", "bis")
+                found.setdefault(f"{number} {suffix}".strip())
+    return tuple(found)
+
+
 def _arms(rewrite: QueryRewrite | None, question: str) -> list[tuple[str, Language | None]]:
     """Extra dense arms: the standalone query, then each translation in its own language."""
     if rewrite is None:
@@ -151,11 +182,21 @@ async def _search(
     where: PassageFilter | None,
     round_no: int,
     trace: Trace,
+    articles: tuple[str, ...] = (),
 ) -> list[Passage]:
     started = time.perf_counter()
+    pinned: list[Passage] = []
+    if where and articles:  # a named text and a named article: fetch it, don't search for it
+        pinned = await deps.retriever.lookup(where.text_keys, articles, trace.language)
+        if not pinned:  # only the other edition has it
+            pinned = await deps.retriever.lookup(where.text_keys, articles)
     hits: list[PassageHit] = await deps.retriever.retrieve(question, arms=arms, where=where)
-    passages = (await deps.retriever.expand(hits))[:MAX_CONTEXT_PASSAGES]
+    seen = {p.passage_id for p in pinned}
+    searched = [p for p in await deps.retriever.expand(hits) if p.passage_id not in seen]
+    passages = (pinned + searched)[:MAX_CONTEXT_PASSAGES]
     scope = f" in {', '.join(where.text_keys)}" if where else ""
+    if pinned:
+        scope += f", art. {', '.join(articles)} fetched"
     trace.add(
         "search",
         f"Search round {round_no}{scope}: {len(hits)} passages, {len(passages)} after expansion",
@@ -163,6 +204,7 @@ async def _search(
             "query": question,
             "arms": [{"text": t, "language": lang} for t, lang in arms],
             "filter": list(where.text_keys) if where else [],
+            "pinned": [p.passage_id for p in pinned],
             "hits": [{"id": h.passage.passage_id, "score": round(h.score, 4)} for h in hits],
         },
         passages=[p.passage_id for p in passages],
@@ -180,12 +222,13 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
     rewrite = await _rewrite(deps, question, trace, budget)
     arms = _arms(rewrite, question)
     keys = named_texts(" ".join([question, *(t for t, _ in arms)]))
+    articles = named_articles(question)
     scopes: list[PassageFilter | None] = [PassageFilter(text_keys=keys)] if keys else []
     scopes.append(None)
 
     reason = NOT_FOUND_REASON[language]
     for round_no, where in enumerate(scopes[:MAX_ROUNDS], start=1):
-        passages = await _search(deps, question, arms, where, round_no, trace)
+        passages = await _search(deps, question, arms, where, round_no, trace, articles)
         if not passages:
             continue  # nothing in that scope: widen without spending a call
         if budget.left <= 0:

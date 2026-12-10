@@ -285,6 +285,42 @@ class PassageRetriever:
         parts = [p for p in parts if p.passage_id.startswith(prefix)]
         return sorted(parts, key=lambda p: p.part) or [passage]
 
+    async def lookup(
+        self,
+        text_keys: Sequence[str],
+        articles: Sequence[str],
+        language: Language | None = None,
+        limit: int = 16,
+    ) -> list[Passage]:
+        """The named articles of the named texts, every part, without a search.
+
+        For a question like "que prévoit l'article 16 du décret exécutif n° 19-379": the
+        article is fetched by its metadata, so a long text whose articles all share the same
+        words cannot bury it. Newest issue first (an amended text's latest version), then
+        article and part order.
+        """
+        if not text_keys or not articles:
+            return []
+        where = PassageFilter(language=language, text_keys=tuple(text_keys))
+        must = [
+            *where.conditions(),
+            qm.FieldCondition(key="article", match=qm.MatchAny(any=list(articles))),
+        ]
+        async with guard("article lookup"):
+            records, _ = await self.client.scroll(
+                self.collection,
+                scroll_filter=qm.Filter(must=must),
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+        order = {a: i for i, a in enumerate(articles)}
+        found = [from_payload(r.payload or {}) for r in records]
+        return sorted(
+            found,
+            key=lambda x: (-x.issue_year, -x.issue_number, order.get(x.article or "", 0), x.part),
+        )
+
     async def expand(self, hits: Sequence[PassageHit]) -> list[Passage]:
         """The hits' whole articles, in hit order, each part once (PRD FR-3)."""
         out: dict[str, Passage] = {}

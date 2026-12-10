@@ -7,13 +7,14 @@ import pytest
 
 from tests.legal_helpers import make_passage_retriever, passage
 from workbench.agent import AgentDeps, configure, solve
-from workbench.agent.qa import MAX_LLM_CALLS, named_texts
+from workbench.agent.qa import MAX_LLM_CALLS, named_articles, named_texts
 from workbench.legal.models import Citation, Task
 from workbench.llm.client import GenerationResult, GenerationUsage
 from workbench.llm.rewrite import QueryRewriter
 
 DEX3 = passage("f2025090.dex-25-9002.art3.0")
 ART5 = passage("f2025090.loi-25-9001.art5.0")
+ART20 = [passage("f2025090.loi-25-9001.art20.0"), passage("f2025090.loi-25-9001.art20.1")]
 
 
 def label_of(system: str, text: str) -> str:
@@ -124,6 +125,36 @@ async def test_a_named_text_is_searched_first(retriever):
     assert record.passages == [DEX3.passage_id]
 
 
+async def test_a_named_article_is_fetched_and_put_first(retriever):
+    """A vague question about a named article: the article leads the context, both parts."""
+    llm = ScriptedLLM(lambda system: f"Un entretien préalable {label_of(system, ART20[0].text)}.")
+    task = Task(id="q04b", question="Que prévoit l'article 20 de la loi n° 25-9001 ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    first = trace.steps[0]
+    assert first.detail["pinned"] == [p.passage_id for p in ART20]
+    assert first.passages[:2] == [p.passage_id for p in ART20]
+    system = llm.prompts[0][0]
+    assert label_of(system, ART20[0].text) == "[S1]" and label_of(system, ART20[1].text) == "[S2]"
+    assert record.citations == [Citation(text="Loi n° 25-9001", article="20")]
+
+
+async def test_a_named_arabic_bis_article_is_fetched_in_arabic(retriever):
+    bis = passage("a2025090.loi-25-9001.art12bis.0")
+    llm = ScriptedLLM(lambda system: f"ستة أشهر {label_of(system, bis.text)}.")
+    task = Task(id="q04c", question="ماذا تنص المادة 12 مكرر من القانون رقم 25-9001؟")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    assert trace.steps[0].detail["pinned"] == [bis.passage_id]
+    assert label_of(llm.prompts[0][0], bis.text) == "[S1]"
+    assert record.citations[0].article == "12 bis"
+
+
+async def test_an_article_without_a_named_text_is_not_fetched(retriever):
+    llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
+    task = Task(id="q04d", question="Que prévoit l'article 5 sur la durée du contrat ?")
+    _, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    assert trace.steps[0].detail["pinned"] == []
+
+
 async def test_a_named_text_outside_the_collection_widens_without_a_call(retriever):
     llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
     task = Task(id="q05", question="Selon la loi n° 19-01, durée maximale du contrat ?")
@@ -202,3 +233,20 @@ async def test_solve_uses_the_configured_deps_and_refuses_without_them(retriever
 )
 def test_named_texts(question, keys):
     assert named_texts(question) == keys
+
+
+@pytest.mark.parametrize(
+    ("question", "articles"),
+    [
+        ("Que prévoit l'article 16 du décret exécutif n° 19-379 ?", ("16",)),
+        ("art. 5 bis de la loi", ("5 bis",)),
+        ("Art 12 et article 1er", ("12", "1")),
+        ("les articles 3, 5 et 7", ("3", "5", "7")),
+        ("ماذا تنص المادّة 16 من المرسوم", ("16",)),
+        ("المادة 23 مكرر", ("23 bis",)),
+        ("المادة الأولى والمواد ٣ و 5", ("1", "3", "5")),
+        ("la loi n° 90-11, l'art de rédiger, partie 3", ()),
+    ],
+)
+def test_named_articles(question, articles):
+    assert named_articles(question) == articles
