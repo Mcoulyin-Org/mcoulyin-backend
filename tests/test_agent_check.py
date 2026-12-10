@@ -139,10 +139,25 @@ async def test_planted_defects_are_found_with_articles_quotes_and_fixes(retrieve
         Citation(text="Arrêté du 13 novembre 2025", article="2"),
     ]
     assert record.passages == [DEX3.passage_id, ART12BIS.passage_id, ARRETE.passage_id]
-    assert [s.kind for s in trace.steps] == ["read", "plan", "search", "plan", "check", "verify"]
+    kinds = [s.kind for s in trace.steps]
+    assert kinds == ["read", "plan", "search", "plan", "check", "verify", "answer"]
     assert trace.llm_calls == 4 and trace.outcome == "answered"
     checklist = trace.steps[3].detail["requirements"]
     assert [r["id"] for r in checklist] == [1, 2, 3, 4]  # the one citing S99 was dropped
+    rejected = trace.steps[5].detail["dropped_requirements"]
+
+    report = trace.steps[-1]  # what the UI shows: the verified findings, joined
+    assert report.title == "Report: 3 issue(s), 0 requirement(s) met"
+    findings = report.detail["findings"]
+    assert [f["status"] for f in findings] == ["contradicted", "contradicted", "missing"]
+    assert rejected and all(f["requirement"] not in rejected for f in findings)
+    first = findings[0]
+    assert first["clause"] == {"id": "C3", "title": first["clause"]["title"], "page": 1}
+    assert first["quote"] == "une durée de quarante-huit (48) mois"
+    assert first["issue"] == "La durée dépasse le maximum légal."
+    assert first["citations"] == [{"text": "Décret exécutif n° 25-9002", "article": "3"}]
+    assert first["passages"] == [DEX3.passage_id]
+    assert report.passages == record.passages
 
 
 async def test_a_quote_not_in_the_document_is_not_shown(retriever):
@@ -209,7 +224,7 @@ async def test_a_verifier_failure_keeps_the_findings(retriever):
     llm = ScriptedLLM(CLASSIFY, requirements, DEFECTS, failed)
     record, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
     assert record.answer.count("[NON CONFORME]") == 3
-    assert "skipped" in trace.steps[-1].title
+    assert "skipped" in next(s for s in trace.steps if s.kind == "verify").title
 
 
 async def test_no_requirement_with_a_source_is_a_refusal(retriever):

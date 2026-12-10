@@ -154,6 +154,8 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
     used: dict[str, Passage] = {}
     citations: dict[tuple[str, str], Citation] = {}
 
+    report: list[dict] = []  # the findings as shown, for the UI (the "answer" step)
+
     def reference(requirement: Requirement) -> str:
         cited = [passages[n - 1] for n in requirement.labels]
         ref, found = cite(cited, language, twins)
@@ -162,6 +164,25 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
         for citation in found:
             citations.setdefault((citation.text, citation.article), citation)
         return ref
+
+    def shown(finding: Finding) -> None:
+        clause = finding.clause
+        cited = [passages[n - 1] for n in finding.requirement.labels]
+        report.append(
+            {
+                "requirement": finding.requirement.id,
+                "status": finding.status,
+                "rule": finding.requirement.text,
+                "issue": finding.issue,
+                "fix": finding.fix,
+                "clause": {"id": clause.id, "title": clause.title, "page": clause.page}
+                if clause
+                else None,
+                "quote": finding.quote,
+                "citations": [c.model_dump() for c in cite(cited, language, twins)[1]],
+                "passages": [p.passage_id for p in cited],
+            }
+        )
 
     for number, finding in enumerate(flagged, start=1):
         lines.append("")
@@ -176,10 +197,19 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
             )
         if finding.fix:
             lines.append("   " + words["fix"].format(fix=finding.fix))
+        shown(finding)
     if satisfied:
         lines += ["", words["satisfied"]]
         lines += [f"- {f.requirement.text} {reference(f.requirement)}" for f in satisfied]
+        for finding in satisfied:
+            shown(finding)
 
+    trace.add(
+        "answer",
+        f"Report: {len(flagged)} issue(s), {len(satisfied)} requirement(s) met",
+        detail={"doc_type": doc_type, "cut": cut, "findings": report},
+        passages=list(used),
+    )
     trace.outcome = "answered"
     return AnswerRecord(
         id=task.id,
@@ -452,6 +482,7 @@ async def _verify(
         else f"Verify: dropped {len(dropped)} of {len(flagged)} finding(s)",
         detail={
             "dropped": [f.requirement.text for f in flagged if id(f) in dropped],
+            "dropped_requirements": [f.requirement.id for f in flagged if id(f) in dropped],
             "error": verdicts.error,
         },
         llm_calls=verdicts.usage.llm_calls,
