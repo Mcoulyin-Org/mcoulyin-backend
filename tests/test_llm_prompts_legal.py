@@ -68,3 +68,12 @@ def test_a_reply_that_dumps_a_passage_back_is_caught_as_a_leak():
     system, _ = build_qa_prompt("q", "fr", [ART5], today=TODAY)
     dumped = system[system.index("title:") :]
     assert leaks_prompt(dumped, system)
+
+
+def test_the_model_sees_ascii_digits_while_the_passage_stays_as_printed():
+    printed = "ثلاثون (3٠) عضوا يختارون، المادّة ١7"
+    mixed = AR_ART5.model_copy(update={"text": printed})
+    system, _ = build_qa_prompt("كم عدد الأعضاء؟", "ar", [mixed])
+    assert "ثلاثون (30) عضوا يختارون، المادّة 17" in system
+    assert "٠" not in system and "١" not in system
+    assert mixed.text == printed

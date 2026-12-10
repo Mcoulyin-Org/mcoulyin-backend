@@ -6,6 +6,7 @@ trace that says why. Once ``deps.configure`` has run, questions go to the Q&A ag
 to the check agent and briefs to the drafting agent; until then every task is refused.
 """
 
+import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -17,7 +18,6 @@ from workbench.agent.deps import AgentDeps, configured
 from workbench.agent.draft import draft_document
 from workbench.agent.qa import answer_question
 from workbench.legal.models import AnswerRecord, Language, Task, TaskKind, Trace
-from workbench.text.lang import detect_language
 
 log = structlog.get_logger(__name__)
 
@@ -36,13 +36,22 @@ REFUSAL_ERROR: dict[Language, str] = {
 Agent = Callable[[Task, Trace, Path | None, AgentDeps | None], Awaitable[AnswerRecord]]
 
 
+_QUOTED = re.compile(r"«[^»]*»|“[^”]*”|\"[^\"]*\"")  # a quoted term from the other edition
+_ARABIC_LETTER = re.compile("[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]")
+
+
 def task_language(task: Task) -> Language:
     """The language the answer is written in: Arabic if the task is in Arabic, else French.
 
     English (or anything else) maps to French: the brief asks for FR and AR answers only.
+    By script count outside quotes, not a language identifier: a French question quoting an
+    Arabic term ("que signifie « خدمة مؤداة » ?") is still French, and the other way round.
     """
     text = " ".join(t for t in (task.question, task.brief, task.instruction) if t)
-    return "ar" if text and detect_language(text) == "ar" else "fr"
+    letters = [ch for ch in _QUOTED.sub(" ", text) if ch.isalpha()]
+    letters = letters or [ch for ch in text if ch.isalpha()]  # only a quote: count it
+    arabic = sum(1 for ch in letters if _ARABIC_LETTER.match(ch))
+    return "ar" if arabic > len(letters) - arabic else "fr"
 
 
 def _configured_only(agent: Agent) -> Agent:

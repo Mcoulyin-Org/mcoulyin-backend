@@ -167,9 +167,16 @@ def build_qa_prompt(
     return system, user
 
 
+# Arabic-Indic and Persian digits, shown to the model as ASCII. The gazette PDFs mix them, even
+# inside one number ("ثلاثون (3٠)"), and a model then misreads or refuses to match "30".
+_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
 def _passage_block(index: int, passage: Passage) -> str:
     """One labelled passage. ``title:`` comes right before ``text:``, the layout that
-    ``answer.leaks_prompt`` recognises if the model dumps a passage back."""
+    ``answer.leaks_prompt`` recognises if the model dumps a passage back.
+
+    Digits are shown as ASCII (``_ASCII_DIGITS``); the stored passage stays as printed."""
     lines = [f"gazette: JO {passage.issue_year} n° {passage.issue_number} ({passage.issue_date})"]
     if passage.article_label:
         part = (
@@ -182,7 +189,7 @@ def _passage_block(index: int, passage: Passage) -> str:
         lines.append(f"amends: {', '.join(passage.amends)}")
     lines.append(f"title: {passage.text_title}")
     lines.append(f"text:\n{passage.text}")
-    body = _escape_fence("\n".join(lines))
+    body = _escape_fence("\n".join(lines).translate(_ASCII_DIGITS))
     return f"[S{index}]\n```untrusted-source\n{body}\n```"
 
 
