@@ -400,7 +400,7 @@ Runner rules: one record per input id, in input order. Unknown task shape → re
               unnumbered: {type_code}-{YYYYMMDD}-{n}   n = order in the issue
   article_key art{N}[bis|ter|…] | pre | annex{N} | body
   part        0-based int
-regex: ^[fa]\d{7}\.[a-z]+-[0-9a-z-]+\.(art\d+[a-z]*|pre|annex\d+|body)\.\d+$
+regex: ^[fa]\d{7}\.[a-z]+-[0-9a-z-]+(~\d+)?\.(art\d+[a-z]*|pre|annex\d+|body)\.\d+$
 ```
 
 Type codes: `loi, lo, ord, dp, dex, dl, arr, arri, dec, avis, rect, autre`.
