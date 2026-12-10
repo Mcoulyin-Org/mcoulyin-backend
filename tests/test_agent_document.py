@@ -37,3 +37,19 @@ def test_find_quote_ignores_case_and_spacing():
     assert find_quote("CONCLU pour 48", clauses) == clauses[0]
     assert find_quote("pour 24 mois", clauses) is None
     assert find_quote("48", clauses) is None  # too short to locate
+
+
+def test_bold_markdown_headings_start_clauses():
+    text = (
+        "# CDD\n\n**ENTRE LES SOUSSIGNÉS :**\nL'employeur et le salarié.\n\n"
+        "**Article 1 : Objet**\nCadre comptable.\n\n__Article 2 — Durée__\nTrente mois.\n\n"
+        "**المادة 3: فترة التجربة**\nستة أشهر."
+    )
+    clauses, _ = split_clauses([(None, text)])
+    assert [c.title for c in clauses] == [
+        "# CDD",
+        "**Article 1 : Objet**",
+        "__Article 2 — Durée__",
+        "**المادة 3: فترة التجربة**",
+    ]
+    assert "ENTRE LES SOUSSIGNÉS" in clauses[0].text  # ordinary bold text is not a heading

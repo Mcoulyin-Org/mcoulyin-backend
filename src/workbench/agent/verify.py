@@ -103,7 +103,11 @@ class Verdicts:
 
 
 async def verify_claims(
-    claims: Sequence[tuple[str, Sequence[int]]], passages: Sequence[Passage], call: Call
+    claims: Sequence[tuple[str, Sequence[int]]],
+    passages: Sequence[Passage],
+    call: Call,
+    *,
+    drafting: bool = False,
 ) -> Verdicts:
     """Judge each (claim text, cited labels) against those passages, in one call.
 
@@ -118,6 +122,7 @@ async def verify_claims(
     system, user = build_verify_prompt(
         [(k, text, labels) for k, (_, text, labels) in enumerate(judged, start=1)],
         [(n, passages[n - 1]) for n in cited],
+        drafting=drafting,
     )
     result = await call(system, user)
     if not result.ok:
@@ -130,18 +135,21 @@ async def verify_claims(
     return Verdicts(supported, result.usage)
 
 
-async def verify_reply(reply: str, passages: Sequence[Passage], call: Call) -> Verification:
+async def verify_reply(
+    reply: str, passages: Sequence[Passage], call: Call, *, drafting: bool = False
+) -> Verification:
     """Check every labelled claim of ``reply`` against its passages in one call.
 
     ``passages[0]`` is ``[S1]``, as in the answer prompt. A claim the verdict leaves out is
-    kept. The removed claim keeps any label it carried for the claim before it.
+    kept. The removed claim keeps any label it carried for the claim before it. ``drafting``:
+    ``reply`` is a draft, whose sentences apply the law to the parties' own terms.
     """
     claims = split_claims(reply, len(passages))
     labelled = [i for i, c in enumerate(claims) if c.labels]
     if not labelled:
         return Verification(reply, 0)
     verdicts = await verify_claims(
-        [(strip_labels(c.text), c.labels) for c in claims], passages, call
+        [(strip_labels(c.text), c.labels) for c in claims], passages, call, drafting=drafting
     )
     if verdicts.error:
         return Verification(reply, len(labelled), usage=verdicts.usage, error=verdicts.error)

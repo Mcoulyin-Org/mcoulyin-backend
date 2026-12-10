@@ -20,7 +20,7 @@ Page = tuple[int | None, str]  # (1-based page or None, text)
 Reader = Callable[[Path], Awaitable[list[Page]]]
 
 _HEADING = re.compile(
-    r"""^\s*(?:
+    r"""^\s*(?:\*\*|__)?\s*(?:  # a Markdown bold heading, "**Article 1 : …**", counts too
         (?:article|art\.?|clause|chapitre|titre|section)\s+(?:\d+|[ivxlc]+|1er|premier)\b
       | \d{1,3}\s*[.)\-–]\s+\S
       | [IVXLC]{1,6}\s*[.)\-–]\s+\S
