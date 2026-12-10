@@ -16,10 +16,35 @@ Expect = Literal["answer", "refuse"]
 Split = Literal["dev", "test"]
 DefectCategory = Literal["contradicted", "missing"]
 
+# Standard slice tags (PRD §6.1) so slice reports never fracture on typos.
+LEGAL_SLICES = frozenset(
+    {
+        "article_lookup",
+        "numeric",
+        "which_text",
+        "amendment",
+        "cross_lingual",
+        "unanswerable",
+        "pre_2020",
+        "foreign_law",
+        "off_topic",
+        "noisy",
+        "multi_article",
+        "arabic_digits",
+        "unnumbered",
+        "doc_check",
+        "draft",
+        "contradiction",
+        "missing_clause",
+        "exception",
+    }
+)
+
 
 def split_of(task_id: str, test_share: float = 0.2) -> Split:
-    """Deterministic 80/20 dev/test assignment by SHA-256 hash of ``task_id``."""
-    bucket = int(hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
+    """Deterministic 80/20 dev/test split by base task id (``~`` variants follow their base)."""
+    base_id = task_id.split("~", 1)[0]
+    bucket = int(hashlib.sha256(base_id.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
     return "test" if bucket < test_share else "dev"
 
 

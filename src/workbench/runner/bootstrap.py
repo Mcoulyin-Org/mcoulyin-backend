@@ -41,7 +41,7 @@ def _prompt_hash(model: str, system: str, user: str) -> str:
 
 
 class RecordingGateway:
-    """Wrap any async ``Generator`` with SHA-256 disk record/replay to protect team LLM quota."""
+    """Wrap any async ``Generator`` with SHA-256 disk record/replay and optional call budget."""
 
     def __init__(
         self,
@@ -50,11 +50,13 @@ class RecordingGateway:
         *,
         mode: RecordMode,
         model: str,
+        max_calls: int | None = None,
     ) -> None:
         self.inner = inner
         self.store = store
         self.mode = mode
         self.model = model
+        self.max_calls = max_calls
         self.live_calls = 0
         self.replay_hits = 0
 
@@ -74,6 +76,8 @@ class RecordingGateway:
             )
         if self.inner is None:
             return GenerationResult(None, GenerationUsage(0), "not_configured")
+        if self.max_calls is not None and self.live_calls >= self.max_calls:
+            return GenerationResult(None, GenerationUsage(0), "eval_budget")
         result = await self.inner.generate(system, user)
         self.live_calls += result.usage.llm_calls
         if result.ok:
@@ -166,6 +170,7 @@ async def configured_agents(
     collection: str | None = None,
     record_dir: Path | None = None,
     replay_dir: Path | None = None,
+    max_llm_calls: int | None = None,
     generator: Generator | None = None,
     retriever_factory: RetrieverFactory | None = None,
     read_document=None,
@@ -189,7 +194,9 @@ async def configured_agents(
     if replay_dir is not None:
         active_gw = RecordingGateway(None, replay_dir, mode="replay", model=model_label)
     elif record_dir is not None:
-        active_gw = RecordingGateway(base_gw, record_dir, mode="record", model=model_label)
+        active_gw = RecordingGateway(
+            base_gw, record_dir, mode="record", model=model_label, max_calls=max_llm_calls
+        )
     else:
         assert base_gw is not None
         active_gw = base_gw
