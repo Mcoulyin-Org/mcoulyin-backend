@@ -1,6 +1,8 @@
 """Runner configuration via environment variables (PRD FR-8)."""
 
-from pydantic import Field
+from pathlib import Path
+
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,7 +20,14 @@ class RunnerSettings(BaseSettings):
     deadline_min: float = Field(default=38.0, gt=0)
     # Qdrant collection holding gazette Passage points (PRD §4.1).
     passages_collection: str = "jo_passages"
+    # Optional local on-disk Qdrant directory for Docker-free runs (PRD §2.1).
+    qdrant_path: Path | None = None
     # Run the claim verifier on every cited answer (disable for A/B evals).
     verify: bool = True
     # Display name for the run report; shared with the API and UI.
     app_name: str = Field(default="Legal Workbench", validation_alias="APP_NAME")
+
+    @field_validator("qdrant_path", mode="before")
+    @classmethod
+    def _blank_path_is_none(cls, value: object) -> object:
+        return None if value == "" else value

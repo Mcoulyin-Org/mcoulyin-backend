@@ -35,6 +35,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Index passages JSONL file/dir into in-memory Qdrant instead of connecting to Qdrant",
     )
     parser.add_argument("--qdrant-url", default=None, help="Override QDRANT_URL")
+    parser.add_argument(
+        "--qdrant-path",
+        type=Path,
+        default=None,
+        help="Local on-disk Qdrant directory (e.g. data/qdrant)",
+    )
     parser.add_argument("--collection", default=None, help="Override PASSAGES_COLLECTION")
     parser.add_argument("--record", type=Path, default=None, help="Record LLM replies to DIR")
     parser.add_argument("--replay", type=Path, default=None, help="Replay LLM replies from DIR")
@@ -62,10 +68,12 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
             report_path=args.report,
         )
     default_collection = RunnerSettings.model_fields["passages_collection"].default
+    qdrant_path = args.qdrant_path if args.qdrant_path is not None else settings.qdrant_path
     custom_bootstrap = any(
         (
             args.passages,
             args.qdrant_url,
+            qdrant_path is not None,
             args.collection,
             args.record,
             args.replay,
@@ -80,6 +88,7 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
             runner_settings=settings,
             passages_path=args.passages,
             qdrant_url=args.qdrant_url,
+            qdrant_path=qdrant_path,
             collection=args.collection or settings.passages_collection,
             record_dir=args.record,
             replay_dir=args.replay,
@@ -125,6 +134,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if args.max_llm_calls is not None and args.max_llm_calls < 0:
         print("ERROR: --max-llm-calls must be >= 0", file=sys.stderr)
+        return 2
+    if args.qdrant_url and args.qdrant_path is not None:
+        print("ERROR: --qdrant-url and --qdrant-path cannot be used together", file=sys.stderr)
         return 2
 
     base = RunnerSettings()
