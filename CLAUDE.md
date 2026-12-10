@@ -48,15 +48,17 @@ Officiel 2020-01-01 → 2026-11-30, and the gazette page is one click away.
 
 ## Team and ownership
 
-Four slices (PRD §8). Don't edit another slice's files without that person's OK. When in doubt,
-ask the user before touching them.
+Four slices (PRD §8), one per teammate (GitHub usernames below). Don't edit another slice's
+files without that person's OK. When in doubt, ask the user before touching them. To find whose
+session you're in, check `git config user.name` / `gh api user --jq .login`. Your own slice is
+the one to work in by default.
 
 | Slice | Owns |
 |---|---|
-| **P1 Corpus** | `scripts/jo_*.py`, `src/workbench/ingest/legal_chunk.py`, `src/workbench/text/normalize.py`, collection report. From Fri 14:00: Arabic quality |
-| **P2 Agent** | `src/workbench/agent/`, `src/workbench/llm/prompts.py`, `src/workbench/answer.py`, the verifier. Sole owner of `agent.solve` |
-| **P3 Run / eval / gateway** | `run`, `src/workbench/runner/`, `eval/legal/`, `src/workbench/llm/providers.py`, `scripts/validate_answers.py`. Approves changes after the freeze |
-| **P4 UI / docs / pitch** | `ui/`, `src/workbench/api/`, `README.md`, `LICENSE`, `eval/legal/files/`. From Fri 14:00: co-owns drafting (`src/workbench/agent/draft_templates/`) |
+| **P1 Corpus** (`nisbenz`) | `scripts/jo_*.py`, `src/workbench/ingest/legal_chunk.py`, `src/workbench/text/normalize.py`, collection report. From Fri 14:00: Arabic quality |
+| **P2 Agent** (`rmz-24`) | `src/workbench/agent/`, `src/workbench/llm/prompts.py`, `src/workbench/answer.py`, the verifier. Sole owner of `agent.solve` |
+| **P3 Run / eval / gateway** (`abdelrzz9`) | `run`, `src/workbench/runner/`, `eval/legal/`, `src/workbench/llm/providers.py`, `scripts/validate_answers.py`. Approves changes after the freeze |
+| **P4 UI / docs / pitch** (`AnisCHD`) | `ui/`, `src/workbench/api/`, `README.md`, `LICENSE`, `eval/legal/files/`. From Fri 14:00: co-owns drafting (`src/workbench/agent/draft_templates/`) |
 
 ### Frozen contracts (changing one needs all four to approve the PR)
 
