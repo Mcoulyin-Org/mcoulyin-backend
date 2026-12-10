@@ -68,6 +68,13 @@ TEXTS = {
     },
 }
 
+# Section headings as each edition prints them; ARTICLES names them in French.
+SECTIONS_AR = {
+    "Chapitre 1 — Dispositions générales": "الفصل الأول — أحكام عامة",
+    "Chapitre 2 — Contrat à durée déterminée": "الفصل الثاني — عقد العمل محدد المدة",
+    "Chapitre 3 — Rupture du contrat": "الفصل الثالث — إنهاء عقد العمل",
+}
+
 # (text_key, article, part, part_count, page, section_path, {edition: (label, text)})
 ARTICLES = [
     (
@@ -230,6 +237,8 @@ def _passage(edition, text_key, article, part, part_count, page, section_path, l
     stem = f"{edition}{YEAR}{ISSUE:03d}"
     art_key = article_key(article)
     twin_edition = "A" if edition == "F" else "F"
+    if edition == "A":
+        section_path = [SECTIONS_AR[s] for s in section_path]
     header = " > ".join([citation_text, *section_path, label])
     return Passage(
         passage_id=make_passage_id(edition, YEAR, ISSUE, text_key, art_key, part),

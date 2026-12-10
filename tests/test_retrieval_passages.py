@@ -1,0 +1,107 @@
+"""PassageRetriever on the fictional gazette: metadata survives, filters, articles and twins."""
+
+import pytest
+from qdrant_client import AsyncQdrantClient
+
+from tests.legal_helpers import fixture_passages, passage
+from tests.pipeline_helpers import FakeDenseEncoder, write_stopwords
+from tests.retrieval_helpers import FakeReranker
+from workbench.retrieval.embed import Bm25SparseEncoder
+from workbench.retrieval.passages import (
+    PassageFilter,
+    PassageRetriever,
+    create_collection,
+    point_id,
+    upsert_passages,
+)
+from workbench.retrieval.settings import RetrievalSettings
+
+COLLECTION = "passages_test"
+
+
+@pytest.fixture
+async def retriever(tmp_path):
+    dense = FakeDenseEncoder()
+    sparse = Bm25SparseEncoder(tmp_path / "bm25", expected=write_stopwords(tmp_path / "bm25"))
+    client = AsyncQdrantClient(location=":memory:")
+    await create_collection(client, COLLECTION, dense.dim)
+    await upsert_passages(client, COLLECTION, fixture_passages(), dense, sparse)
+    yield PassageRetriever(
+        client,
+        COLLECTION,
+        dense=dense,
+        sparse=sparse,
+        reranker=FakeReranker(),
+        settings=RetrievalSettings(qdrant_collection=COLLECTION),
+    )
+    await client.close()
+
+
+async def test_every_passage_is_indexed_once_and_a_rewrite_overwrites(retriever):
+    count = await retriever.client.count(COLLECTION, exact=True)
+    assert count.count == len(fixture_passages())
+    await upsert_passages(
+        retriever.client, COLLECTION, fixture_passages(), retriever.dense, retriever.sparse
+    )
+    assert (await retriever.client.count(COLLECTION, exact=True)).count == count.count
+
+
+def test_point_ids_are_stable_and_distinct():
+    ids = [point_id(p.passage_id) for p in fixture_passages()]
+    assert len(set(ids)) == len(ids)
+    assert point_id("f2025090.loi-25-9001.art5.0") == point_id("f2025090.loi-25-9001.art5.0")
+
+
+async def test_a_hit_carries_the_whole_passage(retriever):
+    hits = await retriever.retrieve("durée maximale du contrat à durée déterminée")
+    assert hits[0].passage == passage("f2025090.dex-25-9002.art3.0")
+    top = {h.passage.passage_id for h in hits[:2]}
+    assert top == {"f2025090.dex-25-9002.art3.0", "f2025090.loi-25-9001.art5.0"}
+    assert hits[0].passage.page_start == 9
+    assert hits[0].passage.source_url.endswith("F2025090.pdf#page=9")
+
+
+async def test_rerank_keeps_top_n_best_first(retriever):
+    hits = await retriever.retrieve("période d'essai des cadres", top_n=3)
+    assert len(hits) == 3
+    assert hits[0].passage.passage_id == "f2025090.loi-25-9001.art12bis.0"
+    assert [h.score for h in hits] == sorted((h.score for h in hits), reverse=True)
+
+
+async def test_filters_restrict_the_search(retriever):
+    arabic = await retriever.search("عقد العمل", where=PassageFilter(language="ar"))
+    assert arabic and {h.passage.language for h in arabic} == {"ar"}
+    decree = await retriever.search("contrat", where=PassageFilter(text_keys=("dex-25-9002",)))
+    assert {h.passage.text_key for h in decree} == {"dex-25-9002"}
+    typed = await retriever.search("registre", where=PassageFilter(text_types=("arrete",)))
+    assert {h.passage.text_type for h in typed} == {"arrete"}
+    assert await retriever.search("contrat", where=PassageFilter(issue_years=(2021,))) == []
+
+
+async def test_a_language_arm_only_adds_passages_of_its_language(retriever):
+    where = PassageFilter(text_keys=("arr-20251113-1",))  # French only: no Arabic twin
+    hits = await retriever.search("registre", arms=[("سجل المستخدمين", "ar")], where=where)
+    assert {h.passage.language for h in hits} == {"fr"}
+
+
+async def test_expand_returns_whole_articles_in_hit_order(retriever):
+    second_part = passage("f2025090.loi-25-9001.art20.1")
+    art5 = passage("f2025090.loi-25-9001.art5.0")
+    hits = await retriever.search("entretien préalable licenciement")
+    by_id = {h.passage.passage_id: h for h in hits}
+    expanded = await retriever.expand([by_id[second_part.passage_id], by_id[art5.passage_id]])
+    assert [p.passage_id for p in expanded] == [
+        "f2025090.loi-25-9001.art20.0",
+        "f2025090.loi-25-9001.art20.1",
+        "f2025090.loi-25-9001.art5.0",
+    ]
+
+
+async def test_twins_and_lookup_by_id(retriever):
+    art5 = passage("f2025090.loi-25-9001.art5.0")
+    arrete = passage("f2025090.arr-20251113-1.art2.0")
+    twins = await retriever.twins([art5, arrete])
+    assert twins == {"a2025090.loi-25-9001.art5.0": passage("a2025090.loi-25-9001.art5.0")}
+    found = await retriever.get([art5.passage_id, "f2025090.loi-25-9001.art99.0"])
+    assert found == {art5.passage_id: art5}
+    assert await retriever.get([]) == {}
