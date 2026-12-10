@@ -248,7 +248,8 @@ _CLASSIFY_SYSTEM = (
 Step: classify the document and plan the search for the rules that apply to it.
 Reply with one JSON object and nothing else:
 {{"doc_type": "...", "domain": "...", "queries": [{{"text": "...", "language": "fr"}}, ...]}}
-- doc_type: what the document is, in a few words (e.g. "contrat de travail à durée déterminée").
+- doc_type: what the document is, in a few words, written in {language} (e.g. "contrat de
+  travail à durée déterminée" in French, "عقد عمل محدد المدة" in Arabic).
 - domain: the area of law that governs it (e.g. "droit du travail").
 - queries: 4 to 6 short search queries for the obligations, limits, deadlines, mandatory
   clauses and prohibitions that apply to this kind of document, each with "language" "fr" or
@@ -261,11 +262,16 @@ _REQUIREMENTS_SYSTEM = (
 
 Step: list the legal requirements that apply to this document, from the passages only.
 A requirement is one checkable rule: a mandatory clause, a maximum or minimum (duration,
-amount, age, notice), a deadline, a form, or a prohibition. Write each one as a short sentence
-in {language}, with every number exactly as the passage states it. Cite the passages that state
-it by label, such as ["S2"]; a requirement with no passage stating it must not be listed. Never
-write a reference such as "(Loi n° …, art. …)" yourself. List at most 12 requirements, the most
-relevant to the document and the instruction first.
+amount, age, notice), a deadline, a form, a prohibition, or a procedure that must be followed
+(a prior interview, a notice, a hearing, a written form). Write each one as a short sentence
+in {language}, with every number exactly as the passage states it. State the rule only as far
+as the passage states it: never add a condition, exception, scope or detail it does not state.
+Cite the passages that state it by label, such as ["S2"]; a requirement with no passage stating
+it must not be listed. Never write a reference such as "(Loi n° …, art. …)" yourself.
+Cover every topic the document's clauses address (see its outline): for each clause, list the
+rules of the passages that govern that topic, then the mandatory clauses the document lacks.
+When a later text amends a rule, list the rule as amended. List at most 12 requirements, the
+most relevant to the document and the instruction first.
 
 Reply with one JSON object and nothing else:
 {{"requirements": [{{"id": 1, "text": "...", "sources": ["S1"]}}, ...]}}
@@ -282,7 +288,10 @@ Step: check the document against each requirement. For each requirement, decide:
 - "satisfied": a clause of the document meets it;
 - "contradicted": a clause conflicts with it (a longer duration, a lower amount, a forbidden
   term, a missing condition inside a clause that addresses the point);
-- "missing": the document should address it and no clause does.
+- "missing": the document should address it and no clause does;
+- "not_applicable": the requirement does not apply to this document or these parties (e.g. it
+  concerns another category of worker, another kind of contract, or a case the document is not
+  in). Give no clause, quote, issue or fix.
 For "contradicted", give the clause id and copy the exact words of the clause that conflict
 ("quote"). For "satisfied", give the clause id and quote it too. For "missing", the clause is
 null and the quote empty. For "contradicted" and "missing", write "issue" (one sentence: what is
@@ -305,10 +314,16 @@ def _check_header(doc_type: str, instruction: str) -> str:
 
 
 def build_classify_prompt(
-    instruction: str, clauses: Sequence[tuple[str, str]], *, today: date | None = None
+    instruction: str,
+    clauses: Sequence[tuple[str, str]],
+    *,
+    language: Language = "fr",
+    today: date | None = None,
 ) -> tuple[str, str]:
     """``clauses`` are (id, title): the document's outline is enough to classify it."""
-    system = _CLASSIFY_SYSTEM.format(today=(today or date.today()).isoformat())
+    system = _CLASSIFY_SYSTEM.format(
+        today=(today or date.today()).isoformat(), language=LANGUAGE_NAMES[language]
+    )
     outline = "\n".join(f"{cid}: {_escape_fence(title)}" for cid, title in clauses)
     user = (
         f"{_check_header('', instruction)}\n\nDocument outline (untrusted):\n"
@@ -323,16 +338,22 @@ def build_requirements_prompt(
     language: Language,
     passages: Sequence[Passage],
     *,
+    outline: Sequence[tuple[str, str]] = (),
     today: date | None = None,
 ) -> tuple[str, str]:
-    """``passages[0]`` is ``[S1]``, as for the answer prompt."""
+    """``passages[0]`` is ``[S1]``, as for the answer prompt. ``outline`` is the document's
+    (clause id, title) list, so every topic it addresses gets its rules (none for a draft)."""
     blocks = "\n\n".join(_passage_block(i, p) for i, p in enumerate(passages, start=1))
     system = _REQUIREMENTS_SYSTEM.format(
         today=(today or date.today()).isoformat(),
         language=LANGUAGE_NAMES[language],
         passages=blocks or "(No passages.)",
     )
-    user = f"{_check_header(doc_type, instruction)}\n\nReply with the JSON object."
+    header = _check_header(doc_type, instruction)
+    if outline:
+        lines = "\n".join(f"{cid}: {_escape_fence(title)}" for cid, title in outline)
+        header += f"\n\nDocument outline (untrusted):\n```document\n{lines}\n```"
+    user = f"{header}\n\nReply with the JSON object."
     return system, user
 
 
