@@ -365,24 +365,26 @@ Qdrant: point id = `uuid5(NAMESPACE, passage_id)`. Keyword indexes on `language`
 Exactly as in §1.2. Our internal pydantic models:
 
 ```python
-class Task(BaseModel):            # exactly one of question / document / brief
+class Task(BaseModel):  # exactly one of question / document / brief
     id: str
     question: str | None = None
-    document: str | None = None   # path relative to the task file
+    document: str | None = None  # path relative to the task file
     brief: str | None = None
     instruction: str | None = None
 
+
 class Citation(BaseModel):
-    text: str                     # "Décret exécutif n° 19-379"
-    article: str                  # "5"
+    text: str  # "Décret exécutif n° 19-379"
+    article: str  # "5"
+
 
 class AnswerRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")   # no extra keys in the output
+    model_config = ConfigDict(extra="forbid")  # no extra keys in the output
     id: str
     answer: str
     refused: bool
-    citations: list[Citation]     # [] when refused
-    passages: list[str]           # passage_ids, [] when refused
+    citations: list[Citation]  # [] when refused
+    passages: list[str]  # passage_ids, [] when refused
 ```
 
 Runner rules: one record per input id, in input order. Unknown task shape → refused record, never a crash. Output is UTF-8 with `ensure_ascii=False`.
