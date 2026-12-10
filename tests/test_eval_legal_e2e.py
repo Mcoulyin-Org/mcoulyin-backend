@@ -379,3 +379,99 @@ def test_score_attributes_failure_causes_and_exits_1_on_threshold_breach(tmp_pat
         "citation_miss": 1,
         "answered_unanswerable": 1,
     }
+
+
+async def test_full_stack_e2e_gateway_qa_runner_validator_and_eval(tmp_path: Path):
+    """End-to-end check wiring PassageRetriever, Gateway, Q&A Agent, Runner, Validator and Eval."""
+    from eval.legal.run_retrieval import evaluate_passage_retriever
+    from eval.legal.schemas import load_qa_labels
+    from scripts.validate_answers import validate_answers_file
+    from tests.legal_helpers import make_passage_retriever
+    from workbench.agent import AgentDeps, configure, solve
+    from workbench.config import Settings
+    from workbench.llm.client import GenerationResult, GenerationUsage, Provider
+    from workbench.llm.providers import ProviderChain, answer_providers
+    from workbench.runner import RunnerSettings, run_file
+
+    labels_dir = tmp_path / "labels"
+    _sample_labels(labels_dir)
+    qa_labels = load_qa_labels(labels_dir / "labels_qa.jsonl")
+    tasks_path = tmp_path / "tasks.json"
+    tasks_path.write_text(
+        json.dumps([q.to_task() for q in qa_labels], ensure_ascii=False), encoding="utf-8"
+    )
+
+    retriever = await make_passage_retriever(tmp_path)
+    try:
+        # 1. Verify PassageRetriever eval directly (pre- and post-rerank)
+        ret_eval = await evaluate_passage_retriever(qa_labels, retriever)
+        assert ret_eval["overall"]["n"] == 3
+        assert ret_eval["overall"]["hit@5"] >= 0.66
+
+        # 2. Wire LLM_MODEL=ollama/qwen3:8b gateway -> AgentDeps -> runner -> validate -> score
+        gw_settings = Settings(data_dir=tmp_path, llm_model="ollama/qwen3:8b")
+
+        class ScriptedOllama:
+            def __init__(self, provider: Provider) -> None:
+                self.provider = provider
+
+            def generate(self, system: str, user: str) -> GenerationResult:
+                if "lumière" in user:
+                    return GenerationResult(
+                        "NOT_FOUND Cette question est hors du droit algérien.",
+                        GenerationUsage(1, 50, 15),
+                    )
+                if "التجربة" in user:
+                    return GenerationResult(
+                        "لا تتجاوز فترة التجربة 6 أشهر بالنسبة للإطارات [S1].",
+                        GenerationUsage(1, 80, 20),
+                    )
+                if "modification" in user:
+                    return GenerationResult(
+                        "Après modification, la durée maximale du CDD est de 36 mois [S1].",
+                        GenerationUsage(1, 80, 20),
+                    )
+                return GenerationResult(
+                    "La période d'essai maximale pour les cadres est de 6 mois [S1].",
+                    GenerationUsage(1, 80, 20),
+                )
+
+        gateway = ProviderChain(
+            gw_settings, answer_providers(gw_settings), client_factory=ScriptedOllama
+        )
+        configure(AgentDeps(retriever=retriever, generator=gateway, model="ollama/qwen3:8b"))
+        try:
+            answers_path = tmp_path / "answers.json"
+            summary = await run_file(
+                tasks_path,
+                answers_path,
+                solver=solve,
+                settings=RunnerSettings(workers=2),
+            )
+            assert summary.total == 4
+            assert summary.answered == 3
+            assert summary.refused == 1
+
+            # 3. Validate answers.json against tasks + passages
+            val = validate_answers_file(
+                answers_path, tasks_path=tasks_path, passages_path=FIXTURE_PASSAGES
+            )
+            assert val.ok, val.errors
+
+            # 4. Score with eval.legal.score using trace + passages
+            scored = evaluate_answers(
+                answers_path,
+                qa_labels=qa_labels,
+                trace_path=summary.trace_path,
+                passages_path=FIXTURE_PASSAGES,
+            )
+            assert scored["metrics"]["schema_valid_rate"] == 1.0
+            assert scored["metrics"]["passage_integrity_rate"] == 1.0
+            assert scored["metrics"]["language_match_rate"] == 1.0
+            assert scored["metrics"]["refusal_recall"] == 1.0
+            assert scored["metrics"]["false_refusal_rate"] == 0.0
+            assert scored["ops"]["models"] == {"ollama/qwen3:8b": 4}
+        finally:
+            configure(None)
+    finally:
+        await retriever.client.close()

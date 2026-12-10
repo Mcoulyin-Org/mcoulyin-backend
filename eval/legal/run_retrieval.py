@@ -12,9 +12,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import sys
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -25,6 +27,7 @@ from eval.legal import metrics as m
 from eval.legal.schemas import QALabel, load_qa_labels
 from eval.metrics import fold
 from workbench.legal.models import Passage
+from workbench.retrieval.passages import PassageRetriever
 
 REPO = Path(__file__).resolve().parents[2]
 RESULTS_DIR = REPO / "eval" / "results" / "legal"
@@ -133,6 +136,77 @@ def evaluate_retrieval(
     return {"overall": overall, "by_lang": by_lang, "by_slice": by_slice, "rows": rows}
 
 
+async def evaluate_passage_retriever(
+    labels: Sequence[QALabel],
+    retriever: PassageRetriever,
+    *,
+    depth: int = 10,
+    only_split: str = "all",
+) -> dict[str, Any]:
+    """Evaluate P2's ``PassageRetriever`` before (fused) and after cross-encoder reranking."""
+    rows: list[dict[str, Any]] = []
+    for label in labels:
+        if label.expect != "answer" or not label.gold_articles:
+            continue
+        if only_split != "all" and label.split != only_split:
+            continue
+        t0 = time.perf_counter()
+        fused_hits = await retriever.search(label.question, limit=max(depth, 30))
+        ms_search = round((time.perf_counter() - t0) * 1000, 1)
+        t1 = time.perf_counter()
+        reranked_hits = await retriever.rerank(label.question, fused_hits, top_n=depth)
+        ms_rerank = round((time.perf_counter() - t1) * 1000, 1)
+
+        fused_keys = [
+            m.match_key(h.passage.text_key, h.passage.article) for h in fused_hits[:depth]
+        ]
+        reranked_keys = [m.match_key(h.passage.text_key, h.passage.article) for h in reranked_hits]
+        relevant = {m.match_key(g.text_key, g.article) for g in label.gold_articles}
+        grades = {m.match_key(g.text_key, g.article): g.grade for g in label.gold_articles}
+        rows.append(
+            {
+                "id": label.id,
+                "lang": label.lang,
+                "slices": list(label.slices),
+                "hit@5_fused": m.hit_at_k(fused_keys, relevant, 5),
+                "mrr@10_fused": m.mrr_at_k(fused_keys, relevant, 10),
+                "hit@5": m.hit_at_k(reranked_keys, relevant, 5),
+                "recall@5": m.recall_at_k(reranked_keys, relevant, 5),
+                "recall@8": m.recall_at_k(reranked_keys, relevant, 8),
+                "mrr@10": m.mrr_at_k(reranked_keys, relevant, 10),
+                "map@10": m.ap_at_k(reranked_keys, relevant, 10),
+                "ndcg@10": m.ndcg_at_k(reranked_keys, grades, 10),
+                "ms_search": ms_search,
+                "ms_rerank": ms_rerank,
+                "top_ids": [h.passage.passage_id for h in reranked_hits[:5]],
+            }
+        )
+
+    def _agg(subset: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "n": len(subset),
+            "hit@5_fused": m.mean(r["hit@5_fused"] for r in subset),
+            "mrr@10_fused": m.mean(r["mrr@10_fused"] for r in subset),
+            "hit@5": m.mean(r["hit@5"] for r in subset),
+            "recall@5": m.mean(r["recall@5"] for r in subset),
+            "recall@8": m.mean(r["recall@8"] for r in subset),
+            "mrr@10": m.mean(r["mrr@10"] for r in subset),
+            "map@10": m.mean(r["map@10"] for r in subset),
+            "ndcg@10": m.mean(r["ndcg@10"] for r in subset),
+        }
+
+    by_lang = {lang: _agg([r for r in rows if r["lang"] == lang]) for lang in ("fr", "ar")}
+    slice_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        for sl in r["slices"]:
+            slice_map[sl].append(r)
+    by_slice = {sl: _agg(items) for sl, items in sorted(slice_map.items())}
+    overall = _agg(rows)
+    overall["hit@5_parity_gap"] = m.parity_gap(by_lang["fr"]["hit@5"], by_lang["ar"]["hit@5"])
+    overall["mrr@10_parity_gap"] = m.parity_gap(by_lang["fr"]["mrr@10"], by_lang["ar"]["mrr@10"])
+    return {"overall": overall, "by_lang": by_lang, "by_slice": by_slice, "rows": rows}
+
+
 def render_retrieval_markdown(result: dict[str, Any], label: str) -> str:
     ov = result["overall"]
     lines = [
@@ -161,18 +235,76 @@ def render_retrieval_markdown(result: dict[str, Any], label: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+async def _run_qdrant_eval(
+    labels: Sequence[QALabel],
+    *,
+    passages_path: Path,
+    qdrant_url: str | None,
+    collection: str,
+    only_split: str,
+) -> dict[str, Any]:
+    from qdrant_client import AsyncQdrantClient
+
+    from workbench.ingest.settings import get_ingest_settings
+    from workbench.retrieval.embed import get_dense_encoder, get_sparse_encoder
+    from workbench.retrieval.passages import create_collection, upsert_passages
+    from workbench.retrieval.rerank import get_reranker
+    from workbench.retrieval.settings import get_retrieval_settings
+
+    ing = get_ingest_settings()
+    ret = get_retrieval_settings()
+    dense = get_dense_encoder(ing)
+    sparse = get_sparse_encoder(ing)
+    reranker = get_reranker(ret)
+    client = (
+        AsyncQdrantClient(url=qdrant_url, check_compatibility=False)
+        if qdrant_url
+        else AsyncQdrantClient(location=":memory:")
+    )
+    try:
+        if not qdrant_url:
+            passages = load_passages(passages_path)
+            await create_collection(client, collection, dense.dim)
+            await upsert_passages(client, collection, passages, dense, sparse)
+        retriever = PassageRetriever(
+            client,
+            collection,
+            dense=dense,
+            sparse=sparse,
+            reranker=reranker,
+            settings=ret.model_copy(update={"qdrant_collection": collection}),
+        )
+        return await evaluate_passage_retriever(labels, retriever, only_split=only_split)
+    finally:
+        await client.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run zero-LLM retrieval eval on legal passages.")
     parser.add_argument("--label", required=True, help="Label for eval/results/legal output")
     parser.add_argument("--labels", type=Path, default=Path("eval/legal/labels_qa.jsonl"))
     parser.add_argument("--passages", type=Path, default=Path("data/passages"))
+    parser.add_argument("--backend", choices=("lexical", "qdrant"), default="lexical")
+    parser.add_argument("--qdrant-url", default=None, help="Live Qdrant URL (omit for :memory:)")
+    parser.add_argument("--collection", default="jo_passages", help="Qdrant passage collection")
     parser.add_argument("--split", choices=("dev", "test", "all"), default="all")
     parser.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args(argv)
 
-    passages = load_passages(args.passages)
     labels = load_qa_labels(args.labels)
-    result = evaluate_retrieval(labels, LexicalBM25Ranker(passages), only_split=args.split)
+    if args.backend == "qdrant":
+        result = asyncio.run(
+            _run_qdrant_eval(
+                labels,
+                passages_path=args.passages,
+                qdrant_url=args.qdrant_url,
+                collection=args.collection,
+                only_split=args.split,
+            )
+        )
+    else:
+        passages = load_passages(args.passages)
+        result = evaluate_retrieval(labels, LexicalBM25Ranker(passages), only_split=args.split)
     md = render_retrieval_markdown(result, args.label)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
