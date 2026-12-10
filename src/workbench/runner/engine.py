@@ -18,7 +18,7 @@ import json
 import os
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -244,6 +244,7 @@ async def run_file(
     settings: RunnerSettings | None = None,
     resume: bool = True,
     report_path: Path | None = None,
+    call_counts: Mapping[str, int] | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> RunSummary:
     """Execute all tasks in ``tasks_path`` and atomically write ``output_path``."""
@@ -395,6 +396,7 @@ async def run_file(
             wall_s=wall_s,
             resumed_count=resumed_count,
             deadline_triggered=deadline_triggered,
+            call_counts=call_counts,
         )
         _atomic_write_text(final_report_path, report_md)
 

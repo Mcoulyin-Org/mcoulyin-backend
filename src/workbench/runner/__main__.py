@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from workbench.agent import configure, configure_default
-from workbench.runner.bootstrap import configured_agents
+from workbench.runner.bootstrap import CallTracker, MeteredGateway, configured_agents
 from workbench.runner.engine import RunSummary, run_file
 from workbench.runner.settings import RunnerSettings
 
@@ -39,7 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--record", type=Path, default=None, help="Record LLM replies to DIR")
     parser.add_argument("--replay", type=Path, default=None, help="Replay LLM replies from DIR")
     parser.add_argument(
-        "--max-llm-calls", type=int, default=None, help="Cap recorded LLM calls per eval run"
+        "--max-llm-calls", type=int, default=None, help="Cap live LLM calls for this run"
     )
     parser.add_argument("--no-verify", action="store_true", help="Disable claim verifier (A/B)")
     parser.add_argument(
@@ -61,6 +61,7 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
             resume=not args.no_resume,
             report_path=args.report,
         )
+    default_collection = RunnerSettings.model_fields["passages_collection"].default
     custom_bootstrap = any(
         (
             args.passages,
@@ -68,18 +69,22 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
             args.collection,
             args.record,
             args.replay,
+            args.max_llm_calls is not None,
             args.no_verify,
+            settings.passages_collection != default_collection,
         )
     )
     if custom_bootstrap:
+        tracker = CallTracker(max_calls=args.max_llm_calls)
         async with configured_agents(
             runner_settings=settings,
             passages_path=args.passages,
             qdrant_url=args.qdrant_url,
-            collection=args.collection,
+            collection=args.collection or settings.passages_collection,
             record_dir=args.record,
             replay_dir=args.replay,
             max_llm_calls=args.max_llm_calls,
+            tracker=tracker,
         ):
             return await run_file(
                 args.tasks,
@@ -87,9 +92,17 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
                 settings=settings,
                 resume=not args.no_resume,
                 report_path=args.report,
+                call_counts=tracker.calls_by_model,
             )
 
     deps = await configure_default()
+    tracker = CallTracker()
+    if deps is not None:
+        if not settings.verify:
+            deps.verify = False
+        deps.generator = MeteredGateway(deps.generator, tracker)
+        if deps.rewrite_generator is not None:
+            deps.rewrite_generator = MeteredGateway(deps.rewrite_generator, tracker)
     try:
         return await run_file(
             args.tasks,
@@ -97,6 +110,7 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
             settings=settings,
             resume=not args.no_resume,
             report_path=args.report,
+            call_counts=tracker.calls_by_model,
         )
     finally:
         configure(None)
@@ -108,6 +122,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.record and args.replay:
         print("ERROR: --record and --replay cannot be used together", file=sys.stderr)
+        return 2
+    if args.max_llm_calls is not None and args.max_llm_calls < 0:
+        print("ERROR: --max-llm-calls must be >= 0", file=sys.stderr)
         return 2
 
     base = RunnerSettings()
