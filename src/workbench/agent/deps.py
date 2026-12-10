@@ -4,7 +4,9 @@ The runner and the UI call ``configure(AgentDeps(...))`` once at startup, then `
 pass their own. Until something is configured, the agents refuse (the answer file stays valid).
 """
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from workbench.llm.client import GenerationResult
@@ -26,6 +28,8 @@ class AgentDeps:
     rewrite_generator: Generator | None = None  # cheaper model for the rewrite; None: generator
     model: str = "unknown/unknown"  # "provider/model", written to the trace
     verify: bool = True  # check each cited claim against its passages (1 call); off for A/B
+    # A check task's file -> [(page, text)]; None: the ingest reader (xberg + OCR)
+    read_document: Callable[[Path], Awaitable[list[tuple[int | None, str]]]] | None = None
 
 
 _deps: AgentDeps | None = None

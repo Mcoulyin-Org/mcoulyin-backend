@@ -1,0 +1,456 @@
+"""The document check agent: read -> classify -> retrieve -> requirements -> check -> verify
+-> render (PRD FR-6).
+
+Plain Python, one LLM call per step (two for a long checklist), about 5 calls in all for at
+most ``MAX_LLM_CALLS``. Every requirement cites ``[S#]`` passages; findings are written from
+the requirement's passages' metadata (``answer.cite``), never from model-typed articles. Quotes
+are checked against the document. The verifier drops findings whose passages do not state the
+requirement. Every step goes to the trace.
+"""
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import structlog
+
+from workbench.agent.budget import Budget, json_object
+from workbench.agent.deps import AgentDeps
+from workbench.agent.document import Clause, find_quote, read_document, split_clauses
+from workbench.agent.verify import verify_claims
+from workbench.answer import cite, cited_labels
+from workbench.legal.models import AnswerRecord, Citation, Language, Passage, Task, Trace
+from workbench.llm.prompts import (
+    build_check_prompt,
+    build_classify_prompt,
+    build_requirements_prompt,
+)
+
+log = structlog.get_logger(__name__)
+
+MAX_LLM_CALLS = 15  # PRD FR-6
+MAX_QUERIES = 6
+PER_QUERY_TOP_N = 5
+MAX_PASSAGES = 16
+MAX_REQUIREMENTS = 12
+CHECK_BATCH = 8  # requirements per check call
+
+Status = str  # "satisfied" | "contradicted" | "missing"
+_STATUSES = ("satisfied", "contradicted", "missing")
+
+TEXT: dict[Language, dict[str, str]] = {
+    "fr": {
+        "instruction": "Vérifie la conformité de ce document au droit algérien.",
+        "not_found": "Le document est introuvable : la vérification n'a pas pu être faite.",
+        "unreadable": "Le document n'a pas pu être lu : la vérification n'a pas pu être faite.",
+        "no_rules": "Les textes du Journal officiel de notre collection ne permettent pas de "
+        "vérifier ce document.",
+        "unavailable": "Le service de génération est indisponible : le document n'a pas pu "
+        "être vérifié.",
+        "header": "Document analysé : {doc_type}. {count} constat(s) au regard des textes "
+        "consultés.",
+        "clean": "Document analysé : {doc_type}. Aucun manquement ni non-conformité relevé au "
+        "regard des textes consultés.",
+        "missing": "MANQUANT",
+        "contradicted": "NON CONFORME",
+        "clause": "Clause {id}{page} : « {quote} »",
+        "page": " (p. {page})",
+        "fix": "Correction proposée : {fix}",
+        "satisfied": "Points conformes :",
+        "cut": "Seul le début du document a été vérifié (document trop long).",
+    },
+    "ar": {
+        "instruction": "تحقق من مطابقة هذه الوثيقة للقانون الجزائري.",
+        "not_found": "الوثيقة غير موجودة: تعذر التحقق منها.",
+        "unreadable": "تعذرت قراءة الوثيقة: تعذر التحقق منها.",
+        "no_rules": "لا تسمح نصوص الجريدة الرسمية في مجموعتنا بالتحقق من هذه الوثيقة.",
+        "unavailable": "خدمة التوليد غير متاحة: تعذر التحقق من الوثيقة.",
+        "header": "الوثيقة المحللة: {doc_type}. عدد الملاحظات: {count}، استنادا إلى النصوص "
+        "المعتمدة.",
+        "clean": "الوثيقة المحللة: {doc_type}. لم يتم رصد أي نقص أو عدم مطابقة استنادا إلى "
+        "النصوص المعتمدة.",
+        "missing": "ناقص",
+        "contradicted": "غير مطابق",
+        "clause": "البند {id}{page}: «{quote}»",
+        "page": " (ص {page})",
+        "fix": "التصحيح المقترح: {fix}",
+        "satisfied": "النقاط المطابقة:",
+        "cut": "تم التحقق من بداية الوثيقة فقط (الوثيقة طويلة جدا).",
+    },
+}
+
+
+@dataclass(frozen=True)
+class Requirement:
+    id: int
+    text: str
+    labels: tuple[int, ...]  # [S#] of the passages that state it
+
+
+@dataclass(frozen=True)
+class Finding:
+    requirement: Requirement
+    status: Status
+    clause: Clause | None
+    quote: str
+    issue: str
+    fix: str
+
+
+class _Refuse(Exception):
+    """Stop the check with a refusal: ``key`` names the reason in ``TEXT``."""
+
+    def __init__(self, key: str, outcome: str = "refused") -> None:
+        super().__init__(key)
+        self.key = key
+        self.outcome = outcome
+
+
+async def check_document(
+    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps
+) -> AnswerRecord:
+    language = trace.language
+    trace.model = deps.model
+    try:
+        return await _check(task, trace, base_dir, deps)
+    except _Refuse as stop:
+        trace.outcome = stop.outcome  # type: ignore[assignment]
+        return AnswerRecord.refusal(task.id, TEXT[language][stop.key])
+
+
+async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps) -> AnswerRecord:
+    language = trace.language
+    words = TEXT[language]
+    instruction = task.instruction or words["instruction"]
+    budget = Budget(trace, MAX_LLM_CALLS)
+
+    clauses, cut = await _read(task, base_dir, deps, trace)
+    doc_type, queries = await _classify(deps, budget, instruction, clauses, trace)
+    passages = await _retrieve(deps, [instruction, *queries], trace)
+    if not passages:
+        raise _Refuse("no_rules")
+    twins = await deps.retriever.twins(passages)
+    requirements = await _requirements(
+        deps, budget, instruction, doc_type, language, passages, trace
+    )
+    findings = await _check_all(
+        deps, budget, instruction, doc_type, language, requirements, clauses, trace
+    )
+    findings = await _verify(deps, budget, findings, passages, trace)
+
+    flagged = [f for f in findings if f.status != "satisfied"]
+    satisfied = [f for f in findings if f.status == "satisfied"]
+    if not flagged and not satisfied:
+        raise _Refuse("unavailable", "fallback")
+    lines = [
+        (words["header"] if flagged else words["clean"]).format(
+            doc_type=doc_type or "—", count=len(flagged)
+        )
+    ]
+    if cut:
+        lines.append(words["cut"])
+    used: dict[str, Passage] = {}
+    citations: dict[tuple[str, str], Citation] = {}
+
+    def reference(requirement: Requirement) -> str:
+        cited = [passages[n - 1] for n in requirement.labels]
+        ref, found = cite(cited, language, twins)
+        for passage in cited:
+            used.setdefault(passage.passage_id, passage)
+        for citation in found:
+            citations.setdefault((citation.text, citation.article), citation)
+        return ref
+
+    for number, finding in enumerate(flagged, start=1):
+        lines.append("")
+        issue = finding.issue or finding.requirement.text
+        lines.append(
+            f"{number}. [{words[finding.status]}] {issue} {reference(finding.requirement)}"
+        )
+        if finding.clause and finding.quote:
+            page = words["page"].format(page=finding.clause.page) if finding.clause.page else ""
+            lines.append(
+                "   " + words["clause"].format(id=finding.clause.id, page=page, quote=finding.quote)
+            )
+        if finding.fix:
+            lines.append("   " + words["fix"].format(fix=finding.fix))
+    if satisfied:
+        lines += ["", words["satisfied"]]
+        lines += [f"- {f.requirement.text} {reference(f.requirement)}" for f in satisfied]
+
+    trace.outcome = "answered"
+    return AnswerRecord(
+        id=task.id,
+        answer="\n".join(lines).strip(),
+        refused=False,
+        citations=list(citations.values()),
+        passages=list(used),
+    )
+
+
+async def _read(
+    task: Task, base_dir: Path | None, deps: AgentDeps, trace: Trace
+) -> tuple[list[Clause], bool]:
+    started = time.perf_counter()
+    path = (base_dir or Path.cwd()) / (task.document or "")
+    if not path.is_file():
+        trace.add("error", f"Document not found: {task.document}")
+        raise _Refuse("not_found")
+    try:
+        pages = await (deps.read_document or read_document)(path)
+    except Exception as exc:  # unreadable, encrypted, OCR missing: refuse, never crash
+        log.warning("check.read_failed", task_id=task.id, error=type(exc).__name__)
+        trace.add("error", f"Document unreadable: {type(exc).__name__}")
+        raise _Refuse("unreadable") from exc
+    clauses, cut = split_clauses(pages)
+    if not clauses:
+        trace.add("error", "Document has no readable text")
+        raise _Refuse("unreadable")
+    trace.add(
+        "read",
+        f"Read {path.name}: {len(clauses)} clause(s)" + (" (cut: too long)" if cut else ""),
+        detail={
+            "file": task.document,
+            "clauses": [{"id": c.id, "title": c.title, "page": c.page} for c in clauses],
+            "cut": cut,
+        },
+        duration_ms=_ms(started),
+    )
+    return clauses, cut
+
+
+async def _classify(
+    deps: AgentDeps, budget: Budget, instruction: str, clauses: list[Clause], trace: Trace
+) -> tuple[str, list[str]]:
+    started = time.perf_counter()
+    system, user = build_classify_prompt(instruction, [(c.id, c.title) for c in clauses])
+    result = await budget.call(deps.generator, system, user)
+    data = json_object(result.text) if result.ok else None
+    doc_type = str((data or {}).get("doc_type") or "").strip()[:120]
+    queries: list[str] = []
+    for item in (data or {}).get("queries") or []:
+        text = item.get("text") if isinstance(item, dict) else item
+        if isinstance(text, str) and text.strip() and text.strip() not in queries:
+            queries.append(text.strip()[:300])
+    queries = queries[:MAX_QUERIES]
+    trace.add(
+        "plan",
+        f"Classify: {doc_type or 'unknown type'}, {len(queries)} search queries"
+        + ("" if data else f" (failed: {result.error or 'invalid reply'})"),
+        detail={
+            "doc_type": doc_type,
+            "domain": (data or {}).get("domain"),
+            "queries": queries,
+            "error": None if data else (result.error or "invalid_reply"),
+        },
+        llm_calls=result.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    if not result.ok and result.error in ("not_configured", "providers_exhausted"):
+        raise _Refuse("unavailable", "fallback")
+    return doc_type, queries
+
+
+async def _retrieve(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
+    started = time.perf_counter()
+    hits = {}
+    for query in queries:
+        for hit in await deps.retriever.retrieve(query, top_n=PER_QUERY_TOP_N):
+            hits.setdefault(hit.passage.passage_id, hit)
+    passages = (await deps.retriever.expand(list(hits.values())))[:MAX_PASSAGES]
+    trace.add(
+        "search",
+        f"Search the rules: {len(queries)} queries, {len(passages)} passages",
+        detail={"queries": queries, "hits": list(hits)},
+        passages=[p.passage_id for p in passages],
+        duration_ms=_ms(started),
+    )
+    return passages
+
+
+def _labels(sources: object, count: int) -> tuple[int, ...]:
+    """``["S2", "3", 4]`` -> (2, 3, 4), keeping only labels of the given passages."""
+    items = sources if isinstance(sources, list) else [sources]
+    text = " ".join(f"[{item}]" for item in items if isinstance(item, (str, int)))
+    return tuple(cited_labels(text, count))
+
+
+async def _requirements(
+    deps: AgentDeps,
+    budget: Budget,
+    instruction: str,
+    doc_type: str,
+    language: Language,
+    passages: list[Passage],
+    trace: Trace,
+) -> list[Requirement]:
+    started = time.perf_counter()
+    system, user = build_requirements_prompt(instruction, doc_type, language, passages)
+    result = await budget.call(deps.generator, system, user)
+    data = json_object(result.text) if result.ok else None
+    requirements: list[Requirement] = []
+    for item in (data or {}).get("requirements") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            continue
+        labels = _labels(item.get("sources"), len(passages))
+        if labels and item["text"].strip():  # no passage, no requirement
+            requirements.append(Requirement(len(requirements) + 1, item["text"].strip(), labels))
+    requirements = requirements[:MAX_REQUIREMENTS]
+    trace.add(
+        "plan",
+        f"Checklist: {len(requirements)} requirement(s)",
+        detail={
+            "requirements": [
+                {
+                    "id": r.id,
+                    "text": r.text,
+                    "passages": [passages[n - 1].passage_id for n in r.labels],
+                }
+                for r in requirements
+            ],
+            "error": None if data else (result.error or "invalid_reply"),
+        },
+        passages=list(
+            dict.fromkeys(passages[n - 1].passage_id for r in requirements for n in r.labels)
+        ),
+        llm_calls=result.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    if not requirements:
+        raise _Refuse(
+            "no_rules" if result.ok else "unavailable", "refused" if result.ok else "fallback"
+        )
+    return requirements
+
+
+async def _check_all(
+    deps: AgentDeps,
+    budget: Budget,
+    instruction: str,
+    doc_type: str,
+    language: Language,
+    requirements: list[Requirement],
+    clauses: list[Clause],
+    trace: Trace,
+) -> list[Finding]:
+    by_clause = {c.id: c for c in clauses}
+    findings: list[Finding] = []
+    for start in range(0, len(requirements), CHECK_BATCH):
+        batch = requirements[start : start + CHECK_BATCH]
+        if budget.left <= 1:  # keep one call for the verifier
+            break
+        started = time.perf_counter()
+        system, user = build_check_prompt(
+            instruction,
+            doc_type,
+            language,
+            [(r.id, r.text) for r in batch],
+            [(c.id, c.text) for c in clauses],
+        )
+        result = await budget.call(deps.generator, system, user)
+        data = json_object(result.text) if result.ok else None
+        by_id = {r.id: r for r in batch}
+        found: list[Finding] = []
+        for item in (data or {}).get("findings") or []:
+            if not isinstance(item, dict):
+                continue
+            requirement = by_id.pop(_int(item.get("id")), None)
+            status = str(item.get("status") or "").strip().lower()
+            if requirement is None or status not in _STATUSES:
+                continue
+            found.append(_finding(requirement, status, item, by_clause, clauses))
+        findings += found
+        trace.add(
+            "check",
+            f"Check {len(batch)} requirement(s): "
+            + ", ".join(f"{sum(f.status == s for f in found)} {s}" for s in _STATUSES),
+            detail={
+                "findings": [
+                    {
+                        "requirement": f.requirement.id,
+                        "status": f.status,
+                        "clause": f.clause.id if f.clause else None,
+                        "quote": f.quote,
+                        "issue": f.issue,
+                        "fix": f.fix,
+                    }
+                    for f in found
+                ],
+                "not_judged": sorted(by_id),
+                "error": None if data else (result.error or "invalid_reply"),
+            },
+            llm_calls=result.usage.llm_calls,
+            duration_ms=_ms(started),
+        )
+    return findings
+
+
+def _int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return None
+
+
+def _text(value: object, limit: int = 1200) -> str:
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _finding(
+    requirement: Requirement,
+    status: Status,
+    item: dict,
+    by_clause: dict[str, Clause],
+    clauses: list[Clause],
+) -> Finding:
+    """A finding whose quote is really in the document (else no quote is shown)."""
+    quote = _text(item.get("quote"), 400)
+    clause = by_clause.get(_text(item.get("clause")).upper().strip("[]"))
+    located = find_quote(quote, clauses) if quote else None
+    if located is not None:
+        clause = located
+    else:
+        quote = ""
+    if status == "missing":
+        clause, quote = None, ""
+    issue = _text(item.get("issue")) if status != "satisfied" else ""
+    fix = _text(item.get("fix"), 2000) if status != "satisfied" else ""
+    return Finding(requirement, status, clause, quote, issue, fix)
+
+
+async def _verify(
+    deps: AgentDeps,
+    budget: Budget,
+    findings: list[Finding],
+    passages: list[Passage],
+    trace: Trace,
+) -> list[Finding]:
+    """Drop flagged findings whose passages do not state the requirement (FR-6 step 6)."""
+    flagged = [f for f in findings if f.status != "satisfied"]
+    if not flagged or not deps.verify or budget.left <= 0:
+        return findings
+    started = time.perf_counter()
+    verdicts = await verify_claims(
+        [(f.requirement.text, f.requirement.labels) for f in flagged],
+        passages,
+        lambda system, user: budget.call(deps.generator, system, user),
+    )
+    dropped = {id(f) for f, ok in zip(flagged, verdicts.supported, strict=True) if ok is False}
+    trace.add(
+        "verify",
+        f"Verify: skipped ({verdicts.error}), findings kept"
+        if verdicts.error
+        else f"Verify: dropped {len(dropped)} of {len(flagged)} finding(s)",
+        detail={
+            "dropped": [f.requirement.text for f in flagged if id(f) in dropped],
+            "error": verdicts.error,
+        },
+        llm_calls=verdicts.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    return [f for f in findings if id(f) not in dropped]
+
+
+def _ms(start: float) -> int:
+    return int((time.perf_counter() - start) * 1000)
