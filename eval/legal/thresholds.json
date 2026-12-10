@@ -1,0 +1,11 @@
+[
+  {"metric": "schema_valid_rate", "op": ">=", "value": 1.0},
+  {"metric": "passage_integrity_rate", "op": ">=", "value": 1.0},
+  {"metric": "language_match_rate", "op": ">=", "value": 1.0},
+  {"metric": "qa_gold_rate_fr", "op": ">=", "value": 0.7},
+  {"metric": "qa_gold_rate_ar", "op": ">=", "value": 0.6},
+  {"metric": "citation_em_rate", "op": ">=", "value": 0.6},
+  {"metric": "refusal_recall", "op": ">=", "value": 0.8},
+  {"metric": "false_refusal_rate", "op": "<=", "value": 0.1},
+  {"metric": "must_not_hits", "op": "<=", "value": 0}
+]
