@@ -148,6 +148,35 @@ async def test_a_named_arabic_bis_article_is_fetched_in_arabic(retriever):
     assert record.citations[0].article == "12 bis"
 
 
+async def test_a_named_article_comes_with_the_amendment_that_changed_it(retriever):
+    """Art. 5 said 24 months; décret 25-9002 art. 3 raised it to 36: the model sees both."""
+    llm = ScriptedLLM(
+        lambda system: (
+            f"24 mois {label_of(system, ART5.text)}, portés à 36 mois "
+            f"{label_of(system, DEX3.text)}."
+        )
+    )
+    task = Task(id="q04e", question="Que prévoit l'article 5 de la loi n° 25-9001 ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    assert trace.steps[0].detail["pinned"] == [ART5.passage_id, DEX3.passage_id]
+    system = llm.prompts[0][0]
+    assert label_of(system, ART5.text) == "[S1]" and label_of(system, DEX3.text) == "[S2]"
+    assert record.citations == [
+        Citation(text="Loi n° 25-9001", article="5"),
+        Citation(text="Décret exécutif n° 25-9002", article="3"),
+    ]
+
+
+async def test_a_named_text_is_searched_with_its_amendments(retriever):
+    llm = ScriptedLLM(lambda system: f"36 mois {label_of(system, DEX3.text)}.")
+    task = Task(id="q04f", question="Selon la loi n° 25-9001, durée maximale du CDD ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    first = trace.steps[0]
+    assert "and its amendments" in first.title
+    assert DEX3.passage_id in first.passages
+    assert record.citations == [Citation(text="Décret exécutif n° 25-9002", article="3")]
+
+
 async def test_an_article_without_a_named_text_is_not_fetched(retriever):
     llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
     task = Task(id="q04d", question="Que prévoit l'article 5 sur la durée du contrat ?")

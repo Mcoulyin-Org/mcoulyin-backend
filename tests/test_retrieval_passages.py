@@ -102,3 +102,25 @@ async def test_lookup_fetches_named_articles_without_a_search(retriever):
     assert await retriever.lookup(["arr-20251113-1"], ["2"], "ar") == []
     assert await retriever.lookup(["loi-25-9001"], []) == []
     assert await retriever.lookup(["loi-25-9001"], ["99"], "fr") == []
+
+
+async def test_a_named_text_scope_can_include_the_texts_that_amend_it(retriever):
+    query = "durée maximale du contrat de travail à durée déterminée"
+    narrow = await retriever.search(query, where=PassageFilter(text_keys=("loi-25-9001",)))
+    wide = await retriever.search(
+        query, where=PassageFilter(text_keys=("loi-25-9001",), amending=True)
+    )
+    assert {h.passage.text_key for h in narrow} == {"loi-25-9001"}
+    assert {h.passage.text_key for h in wide} == {"loi-25-9001", "dex-25-9002"}
+
+
+async def test_amendments_lists_the_amending_passages(retriever):
+    both = await retriever.amendments(["loi-25-9001"])
+    assert {p.passage_id for p in both} == {
+        "f2025090.dex-25-9002.art3.0",
+        "a2025090.dex-25-9002.art3.0",
+    }
+    french = await retriever.amendments(["loi-25-9001"], "fr")
+    assert [p.passage_id for p in french] == ["f2025090.dex-25-9002.art3.0"]
+    assert await retriever.amendments(["dex-25-9002"]) == []
+    assert await retriever.amendments([]) == []

@@ -3,7 +3,8 @@
 Bounded: at most ``MAX_ROUNDS`` retrieval rounds and ``MAX_LLM_CALLS`` LLM calls per question.
 One optional rewrite call gives a standalone query and its FR/AR/EN translations (each one a
 dense arm). A question that names a text ("décret exécutif n° 19-379") is searched in that text
-first, and the articles it names ("art. 16") are fetched by metadata and put first. The answer
+first, with the texts that amend it; the articles it names ("art. 16") are fetched by metadata
+and put first, with the amending articles that mention them. The answer
 call sees whole articles; a ``NOT_FOUND`` after a filtered round earns one unfiltered round.
 The verifier then drops the claims their passages do not state (one call). The model only
 picks ``[S#]`` labels: ``render_legal`` writes the citations.
@@ -187,14 +188,12 @@ async def _search(
     started = time.perf_counter()
     pinned: list[Passage] = []
     if where and articles:  # a named text and a named article: fetch it, don't search for it
-        pinned = await deps.retriever.lookup(where.text_keys, articles, trace.language)
-        if not pinned:  # only the other edition has it
-            pinned = await deps.retriever.lookup(where.text_keys, articles)
+        pinned = await _named_articles(deps, where.text_keys, articles, trace.language)
     hits: list[PassageHit] = await deps.retriever.retrieve(question, arms=arms, where=where)
     seen = {p.passage_id for p in pinned}
     searched = [p for p in await deps.retriever.expand(hits) if p.passage_id not in seen]
     passages = (pinned + searched)[:MAX_CONTEXT_PASSAGES]
-    scope = f" in {', '.join(where.text_keys)}" if where else ""
+    scope = f" in {', '.join(where.text_keys)} and its amendments" if where else ""
     if pinned:
         scope += f", art. {', '.join(articles)} fetched"
     trace.add(
@@ -213,6 +212,26 @@ async def _search(
     return passages
 
 
+async def _named_articles(
+    deps: AgentDeps, text_keys: tuple[str, ...], articles: tuple[str, ...], language: Language
+) -> list[Passage]:
+    """The named articles, then the amending passages that mention one of them (newest first).
+
+    The model then sees the rule and what changed it, and the prompt asks it to give the rule
+    as amended and cite both. Falls back to the other edition when the question's has neither.
+    """
+    for lang in (language, None):
+        original = await deps.retriever.lookup(text_keys, articles, lang)
+        amending = [
+            p
+            for p in await deps.retriever.amendments(text_keys, lang)
+            if set(named_articles(p.text)) & set(articles)
+        ]
+        if original or amending:
+            return original + amending
+    return []
+
+
 async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     """Answer one question task within the round and call budgets."""
     question = " ".join(t for t in (task.question, task.instruction) if t)
@@ -223,7 +242,9 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
     arms = _arms(rewrite, question)
     keys = named_texts(" ".join([question, *(t for t, _ in arms)]))
     articles = named_articles(question)
-    scopes: list[PassageFilter | None] = [PassageFilter(text_keys=keys)] if keys else []
+    scopes: list[PassageFilter | None] = (
+        [PassageFilter(text_keys=keys, amending=True)] if keys else []
+    )
     scopes.append(None)
 
     reason = NOT_FOUND_REASON[language]
