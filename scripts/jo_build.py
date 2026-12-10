@@ -250,6 +250,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data-dir", type=Path, default=jo.DATA_DIR)
     ap.add_argument("--sample", type=int, default=0, help="only N issue pairs (fixture)")
+    ap.add_argument("--years", default=None, help="year filter, e.g. 2020-2026 or 2020,2024")
+    ap.add_argument(
+        "--issues",
+        default=None,
+        help="comma-separated YYYYNNN issue pairs, e.g. 2020001,2021001,2024001",
+    )
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
     ap.add_argument(
         "--tokenizer", type=Path, default=ROOT / "models" / "chunk-tokenizer" / "tokenizer.json"
@@ -262,8 +268,18 @@ def main() -> int:
         )
     manifest = jo.load_manifest(args.data_dir / "manifest.jsonl")
     rows = [r for r in manifest.values() if r["status"] == "ok"]
+    if args.years:
+        year_set = set(jo.parse_years(args.years))
+        rows = [r for r in rows if r["year"] in year_set]
     pairs = {(r["year"], r["issue"]) for r in rows}
-    if args.sample:
+    if args.issues:
+        wanted = {
+            (int(tok[:4]), int(tok[4:]))
+            for tok in (t.strip() for t in args.issues.split(","))
+            if tok
+        }
+        pairs &= wanted
+    elif args.sample:
         pairs = set(pick_sample(rows, args.sample))
     todo = sorted(
         (r for r in rows if (r["year"], r["issue"]) in pairs),
