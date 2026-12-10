@@ -9,7 +9,7 @@ FAST_TESTS  := not ocr and not tokenizer and not embedder and not reranker
 MODEL_TESTS := ocr or tokenizer or embedder or reranker
 
 .PHONY: help dev env install up down restart logs ps health ingest ask stream docs models \
-        test test-models lint format check eval clean reset scrape verify build fixture corpus
+        test test-models lint format check eval clean reset scrape verify build fixture index corpus
 
 help: ## List the commands
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -72,7 +72,10 @@ build: ## Chunk every issue into passages: data/passages/*.jsonl + build_report.
 fixture: ## 20 issue pairs of passages for the other slices: data/fixtures/passages_20.jsonl
 	uv run python scripts/jo_build.py --sample 20
 
-corpus: scrape build ## Scrape, then build the passages (indexing comes next)
+index: ## Embed passages (cached .npy vectors) and upsert dense + BM25 into Qdrant
+	uv run python scripts/jo_index.py
+
+corpus: scrape build index ## Scrape, build passages, and index into Qdrant
 
 ## --- Develop ----------------------------------------------------------------
 
