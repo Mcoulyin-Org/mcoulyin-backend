@@ -29,7 +29,7 @@ from workbench.retrieval.settings import RetrievalSettings
 from workbench.retrieval.store import DENSE, SPARSE, guard
 
 # Payload indexes (PRD §4.1): what the agents filter on.
-KEYWORD_FIELDS = ("language", "edition", "text_type", "text_key", "article")
+KEYWORD_FIELDS = ("language", "edition", "text_type", "text_key", "article", "amends")
 INTEGER_FIELDS = ("issue_year", "issue_number", "part")
 
 SEARCH_TOP_K = 30  # fused candidates per search (PRD FR-3)
@@ -107,18 +107,26 @@ class PassageFilter:
     text_types: tuple[str, ...] = ()
     text_keys: tuple[str, ...] = ()
     issue_years: tuple[int, ...] = ()
+    # With text_keys: also the texts that amend them (their passages list them in ``amends``),
+    # so a search in a named text sees its later versions.
+    amending: bool = False
 
-    def conditions(self) -> list[qm.FieldCondition]:
-        out = []
+    def conditions(self) -> list[qm.Condition]:
+        out: list[qm.Condition] = []
         if self.language:
             out.append(qm.FieldCondition(key="language", match=qm.MatchValue(value=self.language)))
-        for key, values in (
-            ("text_type", self.text_types),
-            ("text_key", self.text_keys),
-            ("issue_year", self.issue_years),
-        ):
+        for key, values in (("text_type", self.text_types), ("issue_year", self.issue_years)):
             if values:
                 out.append(qm.FieldCondition(key=key, match=qm.MatchAny(any=list(values))))
+        if self.text_keys:
+            named = qm.FieldCondition(key="text_key", match=qm.MatchAny(any=list(self.text_keys)))
+            if self.amending:
+                amends = qm.FieldCondition(
+                    key="amends", match=qm.MatchAny(any=list(self.text_keys))
+                )
+                out.append(qm.Filter(should=[named, amends]))
+            else:
+                out.append(named)
         return out
 
 
@@ -320,6 +328,28 @@ class PassageRetriever:
             found,
             key=lambda x: (-x.issue_year, -x.issue_number, order.get(x.article or "", 0), x.part),
         )
+
+    async def amendments(
+        self, text_keys: Sequence[str], language: Language | None = None, limit: int = 64
+    ) -> list[Passage]:
+        """Passages of the texts that amend ``text_keys``, newest issue first."""
+        if not text_keys:
+            return []
+        must: list[qm.Condition] = [
+            qm.FieldCondition(key="amends", match=qm.MatchAny(any=list(text_keys)))
+        ]
+        if language:
+            must.append(qm.FieldCondition(key="language", match=qm.MatchValue(value=language)))
+        async with guard("amendment lookup"):
+            records, _ = await self.client.scroll(
+                self.collection,
+                scroll_filter=qm.Filter(must=must),
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+        found = [from_payload(r.payload or {}) for r in records]
+        return sorted(found, key=lambda x: (-x.issue_year, -x.issue_number, x.passage_id))
 
     async def expand(self, hits: Sequence[PassageHit]) -> list[Passage]:
         """The hits' whole articles, in hit order, each part once (PRD FR-3)."""
