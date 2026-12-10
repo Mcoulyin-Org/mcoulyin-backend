@@ -394,7 +394,7 @@ def render_legal(
 
     def to_reference(run: re.Match[str]) -> str:
         nonlocal invalid
-        refs: list[str] = []
+        named: list[Passage] = []
         for group in _CITATION_RE.finditer(run.group(0)):
             for part in (p.strip() for p in group.group(1).split(",") if p.strip()):
                 label = _LABEL_RE.fullmatch(part)
@@ -402,20 +402,15 @@ def render_legal(
                 if not 1 <= n <= len(passages):
                     invalid += 1
                     continue
-                passage = passages[n - 1]
-                cited.setdefault(passage.passage_id, passage)
-                text = citation_text(passage, language, twins)
-                if passage.article is None:
-                    ref = text
-                else:
-                    ref = f"{text}{'، ' if language == 'ar' else ', '}"
-                    ref += article_reference(passage.article, language)
-                    key = (text, passage.article)
-                    citations.setdefault(key, Citation(text=text, article=passage.article))
-                if ref not in refs:
-                    refs.append(ref)
-        separator = " ؛ " if language == "ar" else " ; "
-        return f"({separator.join(refs)})" if refs else _DROPPED
+                named.append(passages[n - 1])
+        if not named:
+            return _DROPPED
+        ref, found = cite(named, language, twins)
+        for passage in named:
+            cited.setdefault(passage.passage_id, passage)
+        for citation in found:
+            citations.setdefault((citation.text, citation.article), citation)
+        return ref
 
     answer = _tidy(_CITATION_RUN_RE.sub(to_reference, reply))
     return LegalAnswer(
@@ -425,6 +420,35 @@ def render_legal(
         cited=list(cited.values()),
         invalid_labels=invalid,
     )
+
+
+def cite(
+    passages: Sequence[Passage],
+    language: Language,
+    twins: Mapping[str, Passage] | None = None,
+) -> tuple[str, list[Citation]]:
+    """One inline reference for ``passages`` and their citations, from metadata only.
+
+    ``(Loi n° 23-12, art. 5 ; Décret exécutif n° 19-379, art. 3)``; one entry per (text,
+    article), in order. A passage with no article (preamble, annex) names its text only and
+    gives no citation. Empty ``passages`` gives ``("", [])``.
+    """
+    refs: list[str] = []
+    citations: dict[tuple[str, str], Citation] = {}
+    for passage in passages:
+        text = citation_text(passage, language, twins)
+        if passage.article is None:
+            ref = text
+        else:
+            ref = f"{text}{'، ' if language == 'ar' else ', '}"
+            ref += article_reference(passage.article, language)
+            citations.setdefault(
+                (text, passage.article), Citation(text=text, article=passage.article)
+            )
+        if ref not in refs:
+            refs.append(ref)
+    separator = " ؛ " if language == "ar" else " ; "
+    return (f"({separator.join(refs)})" if refs else ""), list(citations.values())
 
 
 def _tidy(text: str) -> str:
