@@ -9,7 +9,7 @@ FAST_TESTS  := not ocr and not tokenizer and not embedder and not reranker
 MODEL_TESTS := ocr or tokenizer or embedder or reranker
 
 .PHONY: help dev env install up down restart logs ps health ingest ask stream docs models \
-        test test-models lint format check eval clean reset scrape
+        test test-models lint format check eval clean reset scrape verify
 
 help: ## List the commands
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -62,6 +62,9 @@ docs: ## List indexed documents
 
 scrape: ## Download the JO PDFs (FR + AR, 2020-2026) into data/pdf, resumable
 	uv run python scripts/jo_scrape.py
+
+verify: ## Prove the collection is complete and its text readable: data/verify/report.md
+	uv run python scripts/jo_verify.py
 
 ## --- Develop ----------------------------------------------------------------
 
