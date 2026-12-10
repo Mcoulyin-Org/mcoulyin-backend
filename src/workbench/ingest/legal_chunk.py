@@ -27,10 +27,11 @@ from datetime import date
 
 from workbench.legal.dates import first_date, fold_ar
 from workbench.legal.models import TYPE_CODES, article_key
+from workbench.text.normalize import rejoin_hyphens
 
-CHUNKER_VERSION = 1
-# Long articles are split into parts of at most this many embedder tokens (the reranker reads
-# 512; the text heading in embed_text takes the rest).
+CHUNKER_VERSION = 2
+# Long articles are split into parts of at most this many embedder tokens (the embedder/reranker
+# read 512; jo_build also subtracts the header's tokens so embed_text never truncates).
 MAX_PART_TOKENS = 400
 # A text heading is at most this many lines (the longest seen run ~8).
 MAX_HEADING_LINES = 12
@@ -50,7 +51,7 @@ _FR_TYPES = [
     (r"D[ée]cisions?", "decision"),
     (r"Avis", "avis"),
     (r"Rectificatifs?", "rectificatif"),
-    (r"(?:Instruction|Circulaire|D[ée]lib[ée]ration|Proclamation|Règlement)s?", "autre"),
+    (r"(?:Instruction|Circulaire|D[ée]lib[ée]ration|Proclamation|R[èe]glement)s?", "autre"),
 ]
 # Matched on folded Arabic (no alef variants, no shadda).
 _AR_TYPES = [
@@ -69,18 +70,45 @@ _AR_TYPES = [
 ]
 # A heading names its date ("du 8 Chaoual 1442" / "مؤرخ في"), "n°" / "رقم", or both, right
 # after the type: this is what tells a heading from a sentence that starts with "Arrêté".
+_FR_TYPE_GROUP = "|".join(p for p, _ in _FR_TYPES)
 _FR_HEADING = re.compile(
-    r"^(" + "|".join(p for p, _ in _FR_TYPES) + r")\b\s*(?:n°\s*[\d\s\-–]+\s*)?(?:du|des)\b"
+    r"^(?P<type>" + _FR_TYPE_GROUP + r")\b\s*"
+    r"(?P<numblock>(?:n°\s*[\dA-Za-z./\s\-–]{2,30}?|\d{2}\s*[-–]\s*\d{1,4})\s*)?"
+    r"(?:du|des)\s+(?!\.{3})(?P<after>\S+)",
+    re.IGNORECASE,
 )
+_FR_RECTIFICATIF = re.compile(r"^Rectificatifs?\s+(?:au|à\s+l[a'’]|aux|du|des)\b", re.IGNORECASE)
+_FR_CONSTITUTION = re.compile(r"^CONSTITUTION\s*$")
+_FR_CONSTITUTION_SUB = re.compile(r"REPUBLIQUE ALGERIENNE", re.IGNORECASE)
+_AR_TYPE_GROUP = "|".join(p for p, _ in _AR_TYPES)
 _AR_HEADING = re.compile(
-    r"^(" + "|".join(p for p, _ in _AR_TYPES) + r")\s+(?:رقم\s*[\d\s\-–]+\s*)?(?:مؤرخ|مؤرخة|مؤرخان)"
+    r"^(?P<type>" + _AR_TYPE_GROUP + r")\s+"
+    r"(?P<numblock>رقم\s*[\d\s\-–/.أ-ي]{1,25}?\s*)?"
+    r"(?:ال)?(?:مؤرخ|مؤرخة|مؤرخان|مؤرختان)(?!\s+في\s*\.{3})"
 )
 # Bold headings are often letter-spaced ("قرا را ت مؤرّخة"): the same heading, spaces ignored.
 _AR_HEADING_TIGHT = re.compile(
-    r"^(" + "|".join(p.replace(" ", "") for p, _ in _AR_TYPES) + r")(?:رقم[\d\-–]+)?(?:مؤرخ)"
+    r"^(" + "|".join(p.replace(" ", "") for p, _ in _AR_TYPES) + r")"
+    r"(?:رقم[\d\-–/.]+)?(?:ال)?مؤرخ(?!في\.{3})"
 )
-_FR_NUMBER = re.compile(r"n°\s*(\d{2})\s*[-–]\s*(\d{1,4})")
+_AR_RECTIFICATIF = re.compile(
+    r"^استدراك(?:\s+(?:متعلق|ل|ب|مؤرخ|المرسوم|القرار|القانون|الامر)|\s*$)"
+)
+_AR_CONSTITUTION = re.compile(r"^دستور\s*$")
+_AR_CONSTITUTION_SUB = re.compile(r"الجمهورية الجزائرية")
+_FR_NUMBER = re.compile(r"(?:n°\s*)?(\d{2})\s*[-–]\s*(\d{1,4})")
 _AR_NUMBER = re.compile(r"رقم\s*(\d{1,4})\s*[-–]\s*(\d{1,4})")
+# Own-number prefix: only match the text's own number BEFORE "du"/"des" or "مؤرخ"/"المؤرخ" so
+# an unnumbered Arrêté never steals the number of a decree referenced later in its title.
+_FR_OWN_NUM_PREFIX = re.compile(
+    r"^(?:" + _FR_TYPE_GROUP + r")\b\s*(?:n°\s*)?(\d{2})\s*[-–]\s*(\d{1,4})\b", re.IGNORECASE
+)
+_AR_OWN_NUM_PREFIX = re.compile(
+    r"^(?:" + _AR_TYPE_GROUP + r")\s+رقم\s*(\d{1,4})\s*[-–]\s*(\d{1,4})\b"
+)
+_AR_OWN_NUM_TIGHT = re.compile(
+    r"^(?:" + "|".join(p.replace(" ", "") for p, _ in _AR_TYPES) + r")رقم(\d{1,4})[-–](\d{1,4})"
+)
 # What a text says it modifies: "modifiant et complétant le décret exécutif n° 19-232",
 # "يعدل ويتمم المرسوم التنفيذي رقم 19–232".
 _FR_AMENDS = re.compile(
@@ -143,17 +171,49 @@ _FR_ENACT = re.compile(
 _AR_ENACT = re.compile(r"(?:ما\s+ياتي|الاتي\s+نصه|ما\s+يلي)\s*:?\s*$")
 # Article headings at line start; an opening quote marks a quoted (amended) article.
 _FR_ARTICLE = re.compile(
-    r"^(?P<quote>[«\"“]\s*)?(?P<label>(?:Art\.|Article)\s*(?P<num>1er|\d+)"
-    r"(?:\s*(?P<suffix>bis|ter|quater|quinquies|sexies|septies|octies|nonies|decies))?)"
-    r"(?:\s*\.\s*(?:[—–-]\s*)?|\s+[—–]\s*)"  # "Art. 5. —", "Art. 5.", or "Art. 3 —"
+    r"^(?P<quote>[«\"“]\s*)?(?P<label>(?:Art\.|Article)\s*(?P<num>1er|unique|\d+)"
+    r"(?:\.?\s*(?P<suffix>bis|ter|quater|quinquies|sexies|septies|octies|nonies|decies|"
+    r"undecies|duodecies|terdecies|quaterdecies|quindecies|sexdecies|septdecies|"
+    r"octodecies|novodecies|vicies|unvicies))?)"
+    r"(?:\s*\.\s*(?:[—–-]\s*)?|\s*[—–:]\s*)",  # "Art. 5. —", "Art. 5.", "Article unique :"
+    re.IGNORECASE,
 )
 # Bold headings can be letter-spaced ("الماد ة 2 :"), so letters may be spaced.
 _AR_ARTICLE = re.compile(
     r"^(?P<quote>[«\"“”']+\s*)?(?P<label>ا\s*ل\s*م\s*ا\s*د\s*ة\s+"
-    r"(?P<num>\d+|ا\s*ل\s*ا\s*و\s*ل\s*ى)"
-    r"(?:\s+(?P<suffix>م\s*ك\s*ر\s*ر)(?:\s*(?P<rank>\d+))?)?)\s*:\s*"
+    r"(?P<num>\d+|ا\s*ل\s*ا\s*و\s*ل\s*ى|ا\s*ل\s*و\s*ح\s*ي\s*د\s*ة)"
+    r"(?:\s+(?P<suffix>م\s*ك\s*ر\s*ر)(?:\s*(?P<rank>\d+|[أابجدهو]))?)?)\s*:\s*"
 )
-_AR_SUFFIXES = {None: "bis", "1": "bis", "2": "ter", "3": "quater", "4": "quinquies"}
+_AR_SUFFIXES = {
+    None: "bis",
+    "1": "bis",
+    "2": "ter",
+    "3": "quater",
+    "4": "quinquies",
+    "5": "sexies",
+    "6": "septies",
+    "7": "octies",
+    "8": "nonies",
+    "9": "decies",
+    "10": "undecies",
+    "11": "duodecies",
+    "12": "terdecies",
+    "13": "quaterdecies",
+    "14": "quindecies",
+    "15": "sexdecies",
+    "16": "septdecies",
+    "17": "octodecies",
+    "18": "novodecies",
+    "19": "vicies",
+    "20": "unvicies",
+    "ا": "bisa",
+    "أ": "bisa",
+    "ب": "bisb",
+    "ج": "bisc",
+    "د": "bisd",
+    "ه": "bise",
+    "و": "bisf",
+}
 _FR_SECTION = re.compile(
     r"^(LIVRE|Livre|TITRE|Titre|CHAPITRE|Chapitre|SECTION|Section|Sous-section|SOUS-SECTION)"
     r"\s+(?:[IVXLC]+|\d+|1er|premier|PREMIER|unique|UNIQUE)\b"
@@ -165,6 +225,19 @@ _FR_SIGNATURE = re.compile(r"^Fait\s+[àa]\s+\S+")
 _AR_SIGNATURE = re.compile(r"^حرر\s+ب")
 _FR_ANNEX = re.compile(r"^(?:ETAT\s+)?ANNEXES?\b|^Annexes?\b")
 _AR_ANNEX = re.compile(r"^(?:ال)?ملحق|^جدول\s+ملحق")
+# Content that legitimately follows a text's signature (conventions, charters, schedules).
+_FR_POST_SIG_RESUME = re.compile(
+    r"^(?:PREAMBULE|CONVENTION|ACCORD|STATUTS?|CAHIER DES CHARGES|REGLEMENT INTERIEUR|"
+    r"TABLEAU|ETAT\s+[«\"“]?[A-Z]|PROTOCOLE|CHARTE)\b",
+    re.IGNORECASE,
+)
+_AR_POST_SIG_RESUME = re.compile(
+    r"^(?:الديباجة|اتفاقية|اتفاق|دفتر الشروط|النظام الداخلي|القانون الاساسي|"
+    r"جدول|الجدول|بروتوكول|ميثاق)\b"
+)
+# A signatory block is at most this many short lines; longer prose after a signature is content.
+MAX_SIGNATURE_LINES = 5
+MAX_SIGNATURE_LINE_LEN = 90
 _SOMMAIRE = re.compile(r"^(SOMMAIRE|فهرس)")
 # A sommaire entry ends with dot leaders and the page number: "…….. 12".
 _SOMMAIRE_ENTRY = re.compile(r"\.{4,}\s*\d{1,3}\s*$")
@@ -233,10 +306,45 @@ def clean(text: str, language: str) -> str:
     text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c)[0] != "C")
     if language == "ar":
         text = unicodedata.normalize("NFKC", text)
+    else:
+        text = unicodedata.normalize("NFC", text)
     return text
 
 
 # --- pages → lines ----------------------------------------------------------------------------
+
+
+def _sommaire_cutoff(lines: list[Line], language: str) -> int:
+    """Index of the last sommaire line on a page starting with SOMMAIRE / فهرس.
+
+    Stops before any body enacting line, article heading or separator once entries have ended,
+    so a dot-leader table later on the same page never pulls legal articles into the sommaire.
+    If the page has no dot-leader entries and no body text (e.g. a 1-text cover sommaire),
+    the entire page is sommaire.
+    """
+    enact = _FR_ENACT if language == "fr" else _AR_ENACT
+    last_entry = -1
+    has_body = False
+    for i, ln in enumerate(lines):
+        t = ln.text
+        if not t:
+            continue
+        f = fold(t, language)
+        if _SOMMAIRE_ENTRY.search(t):
+            if not has_body:
+                last_entry = i
+            continue
+        if enact.search(f) or (_article_heading(t, language) is not None):
+            has_body = True
+            break
+        if last_entry >= 0 and _is_separator(t):
+            has_body = True
+            break
+    if last_entry >= 0:
+        return last_entry
+    # No dot-leader entries on this SOMMAIRE page: if it has no enacting clause or articles,
+    # the entire page is a short sommaire (e.g. a single-law Finance Law issue).
+    return -1 if has_body else len(lines) - 1
 
 
 def page_lines(pages: list[str], language: str) -> tuple[list[Line], list[Line]]:
@@ -264,9 +372,7 @@ def page_lines(pages: list[str], language: str) -> tuple[list[Line], list[Line]]
         ]
         first = next((ln.text for ln in lines if ln.text), "")
         if _SOMMAIRE.match(fold(first, language)):
-            last = max(
-                (i for i, ln in enumerate(lines) if _SOMMAIRE_ENTRY.search(ln.text)), default=-1
-            )
+            last = _sommaire_cutoff(lines, language)
             sommaire.extend(lines[: last + 1])
             lines = lines[last + 1 :]
         body.extend(lines)
@@ -280,21 +386,53 @@ def page_lines(pages: list[str], language: str) -> tuple[list[Line], list[Line]]
 def _heading_match(text: str, language: str) -> str | None:
     """The text_type if ``text`` starts a text heading, else None."""
     folded = fold(text, language)
+    if not folded:
+        return None
     if language == "fr":
+        if not folded[0].isupper():
+            return None  # real headings start capitalized; lowercase "décret" is mid-sentence
+        if _FR_RECTIFICATIF.match(folded):
+            return "rectificatif"
         m = _FR_HEADING.match(folded)
-        types = _FR_TYPES
-    else:
-        m = _AR_HEADING.match(folded)
-        types = _AR_TYPES
         if not m:
-            m = _AR_HEADING_TIGHT.match(folded.replace(" ", ""))
-            types = [(p.replace(" ", ""), t) for p, t in _AR_TYPES]
+            return None
+        kind_str = m.group("type")
+        # Reject blank form templates ("Arrêté du portant...") and section headings
+        # ("Règlement des différends").
+        after = m.group("after")
+        if after.lower() in ("portant", "relatif", "relative", "fixant", "modifiant", "completant"):
+            return None
+        if kind_str.lower().startswith("règlement") or kind_str.lower().startswith("reglement"):
+            if not m.group("numblock") and not re.match(r"^(?:\d|1er\b)", after, re.IGNORECASE):
+                return None
+        for pattern, text_type in _FR_TYPES:
+            if re.fullmatch(pattern, kind_str, re.IGNORECASE):
+                return text_type
+        return None
+    if _AR_RECTIFICATIF.match(folded):
+        return "rectificatif"
+    m = _AR_HEADING.match(folded)
+    types = _AR_TYPES
+    if not m:
+        m = _AR_HEADING_TIGHT.match(folded.replace(" ", ""))
+        types = [(p.replace(" ", ""), t) for p, t in _AR_TYPES]
     if not m:
         return None
     for pattern, text_type in types:
         if re.fullmatch(pattern, m.group(1)):
             return text_type
     return None
+
+
+def _constitution_start(lines: list[Line], i: int, language: str) -> bool:
+    """Detect standalone CONSTITUTION / دستور heading (e.g. JO 2020 n° 82)."""
+    folded = fold(lines[i].text, language)
+    pat = _FR_CONSTITUTION if language == "fr" else _AR_CONSTITUTION
+    if not pat.match(folded):
+        return False
+    sub = _FR_CONSTITUTION_SUB if language == "fr" else _AR_CONSTITUTION_SUB
+    lookahead = " ".join(fold(ln.text, language) for ln in lines[i + 1 : i + 5] if ln.text)
+    return bool(sub.search(lookahead))
 
 
 def _is_separator(text: str) -> bool:
@@ -331,7 +469,17 @@ def _heading_end(lines: list[Line], start: int, language: str) -> int:
 
 
 def _number(heading: str, language: str) -> str | None:
-    m = (_FR_NUMBER if language == "fr" else _AR_NUMBER).search(fold(heading, language))
+    """Extract the text's own YY-NNN number from the heading prefix only.
+
+    Restricting to the prefix before ``du``/``des`` or ``مؤرخ`` ensures an unnumbered text
+    (e.g. ``Arrêté du ... fixant les modalités d'application du décret exécutif n° 20-211``)
+    never steals the referenced decree's number.
+    """
+    folded = fold(heading, language)
+    if language == "fr":
+        m = _FR_OWN_NUM_PREFIX.match(folded)
+    else:
+        m = _AR_OWN_NUM_PREFIX.match(folded) or _AR_OWN_NUM_TIGHT.match(folded.replace(" ", ""))
     if not m:
         return None
     year, num = m.group(1), m.group(2)
@@ -377,11 +525,44 @@ def split_texts(lines: list[Line], language: str) -> list[Text]:
     """Cut the issue's body lines into texts at their headings."""
     starts: list[tuple[int, str]] = []
     for i, line in enumerate(lines):
-        if line.text and _starts_paragraph(lines, i, language):
-            text_type = _heading_match(line.text, language)
-            if text_type:
-                starts.append((i, text_type))
+        if not line.text:
+            continue
+        if _constitution_start(lines, i, language):
+            starts.append((i, "autre"))
+            continue
+        if not _starts_paragraph(lines, i, language):
+            continue
+        text_type = _heading_match(line.text, language)
+        if not text_type and i + 1 < len(lines) and lines[i + 1].text:
+            # Handle headings whose "du" / "مؤرخ" wrapped onto the second line.
+            text_type = _heading_match(f"{line.text} {lines[i + 1].text}", language)
+        if text_type:
+            starts.append((i, text_type))
     texts: list[Text] = []
+    # Preserve substantial content before the first recognized heading instead of dropping it.
+    first_start = starts[0][0] if starts else len(lines)
+    leading = [
+        ln
+        for ln in lines[:first_start]
+        if ln.text
+        and not _is_separator(ln.text)
+        and not _is_banner(ln.text, language)
+        and not _SOMMAIRE_ENTRY.search(ln.text)
+    ]
+    if len(leading) >= 5 and sum(len(ln.text) for ln in leading) >= 200:
+        lead_pieces = split_pieces(lines[:first_start], language)
+        if lead_pieces:
+            texts.append(
+                Text(
+                    heading=[leading[0]],
+                    text_type="autre",
+                    number=None,
+                    text_date=_text_date(" ".join(ln.text for ln in leading[:4]), language),
+                    amends=[],
+                    banner="",
+                    pieces=lead_pieces,
+                )
+            )
     for k, (start, text_type) in enumerate(starts):
         stop = starts[k + 1][0] if k + 1 < len(starts) else len(lines)
         head_end = _heading_end(lines, start, language)
@@ -392,11 +573,15 @@ def split_texts(lines: list[Line], language: str) -> list[Text]:
             if lines[j].text and _is_banner(lines[j].text, language):
                 banner = lines[j].text
                 break
+        text_date = _text_date(title, language)
+        if text_date is None and texts and _constitution_start(lines, start, language):
+            # Inherit promulgation date so FR and AR Constitution get the same text_key.
+            text_date = texts[-1].text_date
         text = Text(
             heading=heading,
             text_type=text_type,
             number=_number(title, language),
-            text_date=_text_date(title, language),
+            text_date=text_date,
             amends=_amends(title, language),
             banner=banner,
         )
@@ -410,12 +595,14 @@ def split_texts(lines: list[Line], language: str) -> list[Text]:
 
 
 def _article_heading(text: str, language: str) -> re.Match | None:
+    if _SOMMAIRE_ENTRY.search(text):
+        return None  # TOC entries inside a cahier des charges are not real articles
     return (_FR_ARTICLE if language == "fr" else _AR_ARTICLE).match(fold(text, language))
 
 
 def _article_number(m: re.Match, language: str) -> str:
-    num = m.group("num").replace(" ", "")
-    base = "1" if num in ("1er", "الاولى") else str(int(num))
+    num = m.group("num").replace(" ", "").lower()
+    base = "1" if num in ("1er", "unique", "الاولى", "الوحيدة") else str(int(num))
     suffix = m.group("suffix")
     if not suffix:
         return base
@@ -442,11 +629,23 @@ def _section(text: str, language: str) -> tuple[int, str] | None:
     return None
 
 
+def _closes_quote(text: str) -> bool:
+    s = text.rstrip()
+    if not s:
+        return False
+    if s.endswith(("»", "».", "» .", "»;", "»,", "”.", "”", "”؛", "”،")):
+        return True
+    if s.endswith(('".', '"', '";', '",', '"،')) and s.count('"') % 2 == 1:
+        return True
+    return False
+
+
 def split_pieces(lines: list[Line], language: str) -> list[Piece]:
-    """Preamble, articles (quoted articles kept inside), annexes; signature dropped."""
+    """Preamble, articles (quoted articles kept inside), annexes; short signatures dropped."""
     enact = _FR_ENACT if language == "fr" else _AR_ENACT
     signature = _FR_SIGNATURE if language == "fr" else _AR_SIGNATURE
     annex = _FR_ANNEX if language == "fr" else _AR_ANNEX
+    post_sig_resume = _FR_POST_SIG_RESUME if language == "fr" else _AR_POST_SIG_RESUME
     has_articles = any(_article_heading(ln.text, language) for ln in lines if ln.text)
 
     pieces: list[Piece] = []
@@ -454,11 +653,16 @@ def split_pieces(lines: list[Line], language: str) -> list[Piece]:
     sections: dict[int, str] = {}
     pending_section: tuple[int, str] | None = None
     after_signature = False
+    sig_lines_seen = 0
+    in_quote = False
     last_article: str | None = None
 
     def push(piece: Piece) -> None:
         if any(ln.text for ln in piece.lines):
             pieces.append(piece)
+
+    def start_annex(line: Line) -> Piece:
+        return Piece("annex", [line], index=sum(p.kind == "annex" for p in pieces) + 1)
 
     prev_blank = True
     for line in lines:
@@ -472,19 +676,41 @@ def split_pieces(lines: list[Line], language: str) -> list[Piece]:
         if (
             text
             and annex.match(folded)
-            and (after_signature or (current.kind == "article" and standalone and len(text) <= 60))
+            and (
+                after_signature
+                or (current.kind in ("article", "annex") and standalone and len(text) <= 60)
+            )
         ):
             push(current)
-            current = Piece("annex", [line], index=sum(p.kind == "annex" for p in pieces) + 1)
+            current = start_annex(line)
             after_signature = False
+            sig_lines_seen = 0
+            in_quote = False
             continue
-        if text and signature.match(folded):
+        if text and signature.match(folded) and not in_quote and current.kind != "annex":
             push(current)
             current = Piece("signature", [])
             after_signature = True
+            sig_lines_seen = 0
+            in_quote = False
             continue
         if after_signature:
-            continue  # signatory names and titles
+            if not text:
+                continue
+            # Never silently discard substantial post-signature content (conventions, charters,
+            # schedules, or a missed next text). Only short signatory lines are dropped.
+            if (
+                post_sig_resume.match(folded)
+                or _article_heading(text, language) is not None
+                or len(text) > MAX_SIGNATURE_LINE_LEN
+                or sig_lines_seen >= MAX_SIGNATURE_LINES
+            ):
+                after_signature = False
+                sig_lines_seen = 0
+                current = start_annex(line)
+            else:
+                sig_lines_seen += 1
+            continue
         if current.kind == "pre" and enact.search(folded):
             current.lines.append(line)
             push(current)
@@ -505,9 +731,11 @@ def split_pieces(lines: list[Line], language: str) -> list[Piece]:
         m = _article_heading(text, language) if text else None
         if m and current.kind in ("pre", "between", "article", "body"):
             number = _article_number(m, language)
-            if _is_quoted(m, number, last_article, current):
+            if _is_quoted(m, number, last_article, current, in_quote):
                 current.lines.append(line)
+                in_quote = not _closes_quote(text)
                 continue
+            in_quote = False
             pending_section = None
             if current.kind != "between":
                 push(current)
@@ -520,24 +748,39 @@ def split_pieces(lines: list[Line], language: str) -> list[Piece]:
             )
             last_article = number
             continue
-        if text and standalone and current.kind != "annex" and _is_banner(text, language):
+        if (
+            text
+            and standalone
+            and current.kind in ("between", "pre", "body")
+            and not annex.match(folded)
+            and _section(text, language) is None
+            and _is_banner(text, language)
+        ):
             continue  # a ministry or section banner between texts
         if current.kind == "between":
             if text:
                 current = Piece("body", [line])  # text after the enacting line, no article yet
             continue
         current.lines.append(line)
+        if in_quote and text and _closes_quote(text):
+            in_quote = False
     if current.kind not in ("signature", "between"):
         push(current)
     return pieces
 
 
-def _is_quoted(m: re.Match, number: str, last: str | None, current: Piece) -> bool:
-    """A heading inside an amending article: quoted, or out of sequence after a colon."""
+def _is_quoted(
+    m: re.Match, number: str, last: str | None, current: Piece, in_quote: bool = False
+) -> bool:
+    """A heading inside an amending article: quoted, inside an open quote, or after a colon."""
     if m.group("quote"):
         return True
     if last is None or current.kind != "article":
         return False
+    if in_quote:
+        # Stay inside the amending article for multi-article insertions (e.g. 403 ter..duodecies)
+        # until the outer text's next sequential article resumes.
+        return _base(number) != _base(last) + 1
     expected = {_base(last), _base(last) + 1}
     if _base(number) in expected:
         return False
@@ -549,7 +792,8 @@ def _label(label: str, language: str) -> str:
     label = re.sub(r"\s+", " ", label).strip()
     if language == "ar":
         label = re.sub(r"^ا ?ل ?م ?ا ?د ?ة", "المادة", label)
-        return label.replace("ا ل ا و ل ى", "الاولى").replace("الاولى", "الأولى")
+        label = label.replace("ا ل ا و ل ى", "الاولى").replace("الاولى", "الأولى")
+        return label.replace("ا ل و ح ي د ة", "الوحيدة")
     return label
 
 
@@ -619,7 +863,28 @@ def piece_text(piece: Piece) -> str:
 
 def lines_text(lines: list[Line]) -> str:
     text = "\n".join(ln.text for ln in lines)
-    return re.sub(r"\n{2,}", "\n", text).strip()
+    text = re.sub(r"\n{2,}", "\n", text).strip()
+    return rejoin_hyphens(text)
+
+
+# --- sommaire cross-check (PRD FR-2) ----------------------------------------------------------
+
+_SOMMAIRE_PAGE = re.compile(r"\.{4,}\s*(\d{1,3})\s*$")
+
+
+def sommaire_pages(sommaire: list[Line]) -> list[int]:
+    """Target page numbers listed in the issue's sommaire entries."""
+    return [int(m.group(1)) for ln in sommaire if (m := _SOMMAIRE_PAGE.search(ln.text))]
+
+
+def sommaire_match(sommaire: list[Line], texts: list[Text], tolerance: int = 1) -> tuple[int, int]:
+    """(matched, total) sommaire entries whose page matches a text start within ±tolerance."""
+    targets = sommaire_pages(sommaire)
+    if not targets:
+        return 0, 0
+    text_pages = [t.heading[0].page for t in texts if t.heading]
+    matched = sum(1 for pg in targets if any(abs(tp - pg) <= tolerance for tp in text_pages))
+    return matched, len(targets)
 
 
 def split_lines(lines: list[Line], count, max_tokens: int = MAX_PART_TOKENS) -> list[list[Line]]:

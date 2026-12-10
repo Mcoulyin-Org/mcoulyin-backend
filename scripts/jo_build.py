@@ -59,16 +59,45 @@ def _init_worker(tokenizer: str) -> None:
     _counter = HFTokenCounter(Path(tokenizer))
 
 
+# Maximum total tokens for embed_text (dense encoder & reranker truncate at 512).
+MAX_EMBED_TOKENS = 500
+MAX_LEAD_CHARS = 120
+
+
+def _header_lines(text: lc.Text, piece: lc.Piece) -> list[str]:
+    header = [text.title]
+    if text.banner:
+        header.append(text.banner)
+    if piece.section_path:
+        header.append(" > ".join(piece.section_path))
+    return header
+
+
+def _lead_line(lines: list[lc.Line]) -> str:
+    first = next((ln.text.strip() for ln in lines if ln.text.strip()), "")
+    if len(first) > MAX_LEAD_CHARS:
+        return first[:MAX_LEAD_CHARS].rsplit(" ", 1)[0]
+    return first
+
+
 def build_edition(row: dict, data_dir: str, text_dir: str) -> tuple[list[dict], dict]:
     """Passages (as dicts, twin_id unset) and stats for one issue of one edition."""
     edition, year, issue = row["edition"], row["year"], row["issue"]
     language = LANGUAGE[edition]
     pdf = jo.pdf_path(Path(data_dir), edition, year, issue)
     reading = cached_reading(pdf, edition, Path(text_dir))
+    ocr_pages = set(reading.ocr_pages)
     parsed = lc.chunk_issue(reading.pages, language)
+    som_matched, som_total = lc.sommaire_match(parsed.sommaire, parsed.texts)
     passages: list[dict] = []
     errors: list[str] = []
-    stats = Counter(texts=len(parsed.texts), sommaire_lines=len(parsed.sommaire))
+    stats = Counter(
+        texts=len(parsed.texts),
+        sommaire_lines=len(parsed.sommaire),
+        sommaire_entries=som_total,
+        sommaire_matched=som_matched,
+        ocr_pages=len(ocr_pages),
+    )
     for text, (text_key, duplicate) in zip(
         parsed.texts, lc.text_keys(parsed.texts, language), strict=True
     ):
@@ -85,16 +114,36 @@ def build_edition(row: dict, data_dir: str, text_dir: str) -> tuple[list[dict], 
             seen[key] = piece
             pieces.append(piece)
         for piece in pieces:
-            parts = lc.split_lines(piece.lines, _count)
+            header = _header_lines(text, piece)
+            lead = _lead_line(piece.lines)
+            # Budget body tokens so header (+ lead on continuation parts) + body stays <= 512.
+            header_tok = _count("\n".join([*header, lead] if lead else header))
+            body_budget = min(lc.MAX_PART_TOKENS, max(80, MAX_EMBED_TOKENS - header_tok))
+            parts = lc.split_lines(piece.lines, _count, max_tokens=body_budget)
             for part_no, lines in enumerate(parts):
                 body = lc.lines_text(lines)
                 if not body:
                     continue
-                passages.append(
-                    _passage(row, text, text_key, duplicate, piece, part_no, len(parts), lines)
+                part_header = [*header, lead] if part_no > 0 and lead else header
+                p = _passage(
+                    row,
+                    text,
+                    text_key,
+                    duplicate,
+                    piece,
+                    part_no,
+                    len(parts),
+                    lines,
+                    part_header,
+                    ocr_pages,
                 )
+                passages.append(p)
                 stats["passages"] += 1
                 stats[f"kind_{piece.kind}"] += 1
+                if p["extraction"] == "ocr":
+                    stats["ocr_passages"] += 1
+                if _count(p["embed_text"]) > 512:
+                    stats["embed_gt_512"] += 1
     valid = []
     for p in passages:
         try:
@@ -105,7 +154,9 @@ def build_edition(row: dict, data_dir: str, text_dir: str) -> tuple[list[dict], 
     return valid, {"stats": dict(stats), "errors": errors[:20]}
 
 
-def _passage(row, text, text_key, duplicate, piece, part_no, part_count, lines) -> dict:
+def _passage(
+    row, text, text_key, duplicate, piece, part_no, part_count, lines, header, ocr_pages
+) -> dict:
     edition, year, issue = row["edition"], row["year"], row["issue"]
     language = LANGUAGE[edition]
     key = lc.piece_key(piece)
@@ -115,11 +166,7 @@ def _passage(row, text, text_key, duplicate, piece, part_no, part_count, lines) 
     else:
         label = PIECE_LABELS[language][piece.kind].format(n=piece.index)
     pages = [ln.page for ln in lines]
-    header = [text.title]
-    if text.banner:
-        header.append(text.banner)
-    if piece.section_path:
-        header.append(" > ".join(piece.section_path))
+    extraction = "ocr" if any(pg in ocr_pages for pg in pages) else "text"
     return {
         "passage_id": make_passage_id(edition, year, issue, text_key, key, part_no, duplicate),
         "text": body,
@@ -147,7 +194,7 @@ def _passage(row, text, text_key, duplicate, piece, part_no, part_count, lines) 
         "pdf_sha256": row["sha256"],
         "amends": text.amends,
         "twin_id": None,
-        "extraction": "text",
+        "extraction": extraction,
         "token_count": _count(body),
         "chunker_version": lc.CHUNKER_VERSION,
     }
@@ -303,11 +350,18 @@ def render_report(totals, pair_stats, errors, duplicates, n_pairs, seconds) -> s
         ("body passages (no articles)", "kind_body"),
         ("repeated article numbers merged", "merged_repeats"),
         ("unnumbered texts without a date", "unknown_date_keys"),
+        ("OCR pages recovered", "ocr_pages"),
+        ("OCR passages", "ocr_passages"),
+        ("passages with embed_text > 512 tokens", "embed_gt_512"),
         ("invalid passages", "invalid"),
     ]:
         lines.append(f"| {label} | {totals[f'F_{key}']} | {totals[f'A_{key}']} |")
+    f_som_m, f_som_t = totals["F_sommaire_matched"], totals["F_sommaire_entries"]
+    a_som_m, a_som_t = totals["A_sommaire_matched"], totals["A_sommaire_entries"]
     lines += [
         "",
+        f"- sommaire cross-check (±1 page): FR {f_som_m}/{f_som_t} ({pct(f_som_m, f_som_t)}), "
+        f"AR {a_som_m}/{a_som_t} ({pct(a_som_m, a_som_t)})",
         f"- texts found in both editions (same text_key): {pair_stats['texts_both']}/"
         f"{pair_stats['texts_any']} ({pct(pair_stats['texts_both'], pair_stats['texts_any'])})",
         f"- French passages with an Arabic twin: {pair_stats['fr_linked']}/"

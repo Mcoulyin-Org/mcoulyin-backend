@@ -18,8 +18,10 @@ reversed reading is caught.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -27,9 +29,14 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+import pypdfium2 as pdfium
 import xberg
 
-from workbench.ingest.gazette_layout import layout_pages
+from workbench.ingest.gazette_layout import layout_pages_with_sparse
+
+_DEFAULT_TESSDATA = Path(__file__).resolve().parents[3] / "models" / "tessdata"
+_OCR_DPI = 200
+_OCR_MIN_GAIN = 40
 
 _XBERG_CONFIG = xberg.ExtractionConfig(
     use_cache=False,
@@ -64,16 +71,17 @@ class Reading:
     pages: list[str]
     markers: int  # forward Arabic marker words found (0 for French)
     letters: int
+    ocr_pages: tuple[int, ...] = ()  # 1-based page numbers recovered via OCR fallback
 
     @property
     def forward(self) -> bool:
         return self.markers * 10_000 >= _MIN_MARKERS_PER_10K * max(1, self.letters)
 
 
-def score(extractor: str, pages: list[str]) -> Reading:
+def score(extractor: str, pages: list[str], ocr_pages: tuple[int, ...] = ()) -> Reading:
     folded = fold("\n".join(pages))
     letters = sum(c.isalpha() for c in folded)
-    return Reading(extractor, pages, len(_AR_MARKERS.findall(folded)), letters)
+    return Reading(extractor, pages, len(_AR_MARKERS.findall(folded)), letters, ocr_pages)
 
 
 async def xberg_pages(data: bytes) -> list[str]:
@@ -86,13 +94,62 @@ async def xberg_pages(data: bytes) -> list[str]:
     return [page.content or "" for page in result.results[0].pages or []]
 
 
-def read_gazette(data: bytes, edition: str) -> Reading:
+async def _ocr_png(png: bytes, lang: str, tessdata: Path) -> str:
+    config = xberg.ExtractionConfig(
+        use_cache=False,
+        force_ocr=True,
+        ocr=xberg.OcrConfig(
+            backend="tesseract",
+            language=[lang],
+            tessdata_path=str(tessdata),
+            tesseract_config=xberg.TesseractConfig(
+                language=[lang], psm=3, output_format="text", use_cache=False
+            ),
+        ),
+    )
+    request = xberg.ExtractInput(kind="bytes", bytes=png, mime_type="image/png", filename="p.png")
+    result = await xberg.extract(request, config)
+    return (result.results[0].content or "").strip() if result.results else ""
+
+
+def _ocr_sparse_pages(
+    data: bytes, pages: list[str], sparse_indices: list[int], edition: str, tessdata: Path
+) -> tuple[int, ...]:
+    """Run Tesseract OCR on sparse image-backed pages when traineddata is present."""
+    lang = "fra" if edition == "F" else "ara"
+    if not sparse_indices or not (tessdata / f"{lang}.traineddata").is_file():
+        return ()
+    doc = pdfium.PdfDocument(data)
+    recovered: list[int] = []
+    try:
+        for pg_no in sparse_indices:
+            image = doc[pg_no - 1].render(scale=_OCR_DPI / 72).to_pil()
+            buf = io.BytesIO()
+            image.save(buf, format="PNG")
+            ocr_text = asyncio.run(_ocr_png(buf.getvalue(), lang, tessdata))
+            existing = pages[pg_no - 1].strip()
+            if len(ocr_text) >= len(existing) + _OCR_MIN_GAIN:
+                # Preserve any running header already read cleanly, then append OCR body.
+                paras = existing.split("\n\n") if existing else []
+                if paras and re.search(r"JOURNAL OFFICIEL|الجريدة الرسمية", fold(paras[0])):
+                    pages[pg_no - 1] = paras[0] + "\n\n" + ocr_text
+                else:
+                    pages[pg_no - 1] = ocr_text
+                recovered.append(pg_no)
+    finally:
+        doc.close()
+    return tuple(recovered)
+
+
+def read_gazette(data: bytes, edition: str, *, tessdata: Path = _DEFAULT_TESSDATA) -> Reading:
     """The layout-aware reading of an issue (sync, so it can run in a process pool)."""
-    return score("layout", layout_pages(data, rtl=edition == "A"))
+    pages, sparse = layout_pages_with_sparse(data, rtl=edition == "A")
+    ocr_pages = _ocr_sparse_pages(data, pages, sparse, edition, tessdata)
+    return score("layout", pages, ocr_pages)
 
 
 # Bump when gazette_layout's output changes: cached readings of an older version are redone.
-EXTRACTOR_VERSION = 3  # 2: page-wide gaps split column stacks; 3: gutter per zone
+EXTRACTOR_VERSION = 4  # 4: line-based gutter + table guard, tatweel height, accents, PUA, OCR
 
 
 def cached_reading(pdf: Path, edition: str, cache_dir: Path) -> Reading:
@@ -108,12 +165,17 @@ def cached_reading(pdf: Path, edition: str, cache_dir: Path) -> Reading:
         try:
             entry = json.loads(gzip.decompress(path.read_bytes()))
             if entry["sha256"] == sha and entry["version"] == EXTRACTOR_VERSION:
-                return score("layout", entry["pages"])
+                return score("layout", entry["pages"], tuple(entry.get("ocr_pages", ())))
         except (OSError, ValueError, KeyError):
             pass  # unreadable cache entry: read the PDF again
     reading = read_gazette(data, edition)
-    entry = {"sha256": sha, "version": EXTRACTOR_VERSION, "edition": edition}
-    entry["pages"] = reading.pages
+    entry = {
+        "sha256": sha,
+        "version": EXTRACTOR_VERSION,
+        "edition": edition,
+        "pages": reading.pages,
+        "ocr_pages": list(reading.ocr_pages),
+    }
     cache_dir.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(gzip.compress(json.dumps(entry, ensure_ascii=False).encode(), 6))

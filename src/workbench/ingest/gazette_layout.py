@@ -47,6 +47,12 @@ SPACE_GAP = 0.75
 # The limits below are excess over the line's usual gap (≈ 0.15 h on an unspaced line).
 LTR_SPACE_GAP = 0.3
 CONNECTED_GAP = 0.25
+# Gaps this wide (excess over usual, in glyph heights) always split words/table cells, even
+# when a line has few PDF space glyphs.
+WIDE_GAP_LTR = 0.55
+WIDE_GAP_RTL = 1.6
+# Minimum usual inter-glyph gap (in glyph heights) for a line to count as letter-spaced.
+LETTER_SPACED_USUAL = 0.12
 # Between a number and an Arabic word the typesetter often leaves a gap without a space glyph.
 SCRIPT_GAP = 0.05
 # A letter starts a new line unless it overlaps a line's core band by this share of the smaller
@@ -59,14 +65,23 @@ MARK_HEIGHT = 0.5
 # Running header: in the top 12% of the page, above a gap of at least 12 pt; its blocks (title,
 # date stack, page number) are split at horizontal gaps wider than 3 glyph heights.
 HEADER_ZONE = 0.12
+HEADER_LOOKAHEAD = 0.24
 HEADER_GAP = 12.0
 HEADER_BLOCK_GAP = 3.0
 # A vertical gap larger than this many median line pitches starts a new paragraph.
 PARAGRAPH_GAP = 1.6
 # The gutter is looked for in the middle band of the page.
 GUTTER_SEARCH = (0.35, 0.65)
-# ... where glyph coverage is below this share of the median coverage across the page.
-GUTTER_COVERAGE = 0.35
+# Maximum share of lines in a zone that may cross a genuine two-column gutter.
+GUTTER_MAX_CROSS = 0.30
+# Minimum share of lines that must respect the gutter (left-only, right-only or ≥6 pt gap).
+GUTTER_MIN_RESPECT = 0.65
+GUTTER_MIN_GAP = 6.0
+# Minimum alphabetic share on each side of a gutter (guards against splitting numeric tables).
+GUTTER_MIN_ALPHA = 0.45
+# A short zone (<4 lines) only splits on a clear, centered, zero-crossing gutter.
+SMALL_ZONE_LINES = 4
+SMALL_ZONE_GUTTER_WIDTH = 10.0
 # A line crossing the gutter with fewer glyphs than this is a column line that overhangs.
 MIN_CROSSING = 3
 # Fewer rotated glyphs than this on a page are noise, not a sideways table.
@@ -148,6 +163,12 @@ def _units(textpage: pdfium.PdfTextPage) -> Glyphs:
         ch = chr(code) if code else ""
         if not ch or ch in "\ufffe\ufeff\u200e\u200f\r\n":
             continue
+        if 0xE800 <= code <= 0xE8FF:
+            # Font-specific Arabic diacritic PUA glyphs: dropping them avoids floating
+            # single-glyph lines and preserves real word gaps between neighbours.
+            continue
+        if 0xF000 <= code <= 0xF0FF:
+            ch = "•"
         if ch.isspace():
             if not pdfium_c.FPDFText_IsGenerated(handle, i):
                 space_since_last = True
@@ -210,7 +231,14 @@ def _lines(units: list[Unit]) -> list[list[Unit]]:
         return []
     lines: list[list[Unit]] = []
     bands: list[tuple[float, float]] = []
-    h = statistics.median(u.height for u in units)
+    letter_heights = [
+        u.height for u in units if u.text != _TATWEEL and not _is_mark(u) and u.height > 0
+    ]
+    h = (
+        statistics.median(letter_heights)
+        if letter_heights
+        else statistics.median(u.height for u in units)
+    )
     core = [u for u in units if u.height >= MARK_HEIGHT * h]
     marks = [u for u in units if u.height < MARK_HEIGHT * h]
     # Sorted bottoms and tops per line, so a band's medians update without re-sorting.
@@ -240,30 +268,107 @@ def _lines(units: list[Unit]) -> list[list[Unit]]:
     return lines
 
 
-def _gutter(units: list[Unit], width: float) -> tuple[float, float] | None:
-    """The emptiest vertical band in the middle of the page, if it is clearly a gutter."""
-    lo, hi = int(width * GUTTER_SEARCH[0]), int(width * GUTTER_SEARCH[1])
-    cover = [0] * (int(width) + 2)
+def _alpha_share(units: list[Unit]) -> tuple[int, float]:
+    al = dg = 0
     for u in units:
-        for x in range(max(0, int(u.left)), min(len(cover), int(u.right) + 1)):
-            cover[x] += 1
-    if not any(cover):
+        for c in u.text:
+            if c.isalpha():
+                al += 1
+            elif c.isdigit():
+                dg += 1
+    tot = al + dg
+    return tot, (al / tot if tot else 1.0)
+
+
+def _gutter(units: list[Unit], width: float) -> tuple[float, float] | None:
+    """The emptiest vertical band in the middle of the page, if it is a prose column gutter.
+
+    Uses per-line crossing counts instead of raw glyph density so a handful of full-width lines
+    cannot hide a genuine two-column gutter, rejects single-column prose paragraphs that only
+    share an accidental narrow space, and refuses to split numeric tables down the middle.
+    """
+    lines = _lines(units)
+    n_lines = len(lines)
+    if n_lines < 2:
         return None
-    # Full-width titles and tables cross the gutter, so it is the band where coverage drops well
-    # below the columns' typical coverage, not a band with none.
-    body = [c for c in cover[int(width * 0.1) : int(width * 0.9)] if c > 0]
-    limit = max(1, int(GUTTER_COVERAGE * statistics.median(body))) if body else 1
-    best, start = None, None
-    for x in range(lo, hi + 1):
-        if x < hi and cover[x] <= limit:
+    w_len = int(width) + 2
+    lo, hi = int(width * GUTTER_SEARCH[0]), int(width * GUTTER_SEARCH[1])
+    line_cover = [0] * w_len
+    for ln in lines:
+        xs: set[int] = set()
+        for u in ln:
+            if _is_mark(u):
+                continue
+            x0, x1 = max(0, int(u.left)), min(w_len - 1, int(u.right))
+            xs.update(range(x0, x1 + 1))
+        for x in xs:
+            line_cover[x] += 1
+
+    small_zone = n_lines < SMALL_ZONE_LINES
+    limit = 0 if small_zone else int(GUTTER_MAX_CROSS * n_lines)
+    min_width = SMALL_ZONE_GUTTER_WIDTH if small_zone else 4.0
+    search_lo, search_hi = (int(width * 0.44), int(width * 0.56)) if small_zone else (lo, hi)
+    if search_lo >= search_hi:
+        return None
+    min_cross = min(line_cover[search_lo:search_hi])
+    if min_cross > limit:
+        return None
+    # Keep the gutter band tight around ``min_cross`` so short lines in a column never widen
+    # the gutter and pull column lines into ``crossing``.
+    band_limit = min_cross if small_zone else min(limit, min_cross + 1)
+
+    # Pick the widest band in the search window with at most ``band_limit`` crossing lines;
+    # prefer bands closer to the horizontal centre on ties.
+    bands: list[tuple[int, int]] = []
+    start = None
+    for x in range(search_lo, search_hi + 1):
+        if x < search_hi and line_cover[x] <= band_limit:
             start = x if start is None else start
         elif start is not None:
-            if best is None or x - start > best[1] - best[0]:
-                best = (start, x)
+            if x - start >= min_width:
+                bands.append((start, x))
             start = None
-    if best is None or best[1] - best[0] < 4:  # narrower than ~1.5 mm: no gutter
+    if not bands:
         return None
-    return float(best[0]), float(best[1])
+    center = width / 2
+    best = max(bands, key=lambda b: (b[1] - b[0], -abs((b[0] + b[1]) / 2 - center)))
+    g0, g1 = float(best[0]), float(best[1])
+    mid = (g0 + g1) / 2
+
+    # Table guard: refuse to split when either side is predominantly numeric (budget/tariff tables).
+    left_u = [u for u in units if (u.left + u.right) < 2 * mid]
+    right_u = [u for u in units if (u.left + u.right) >= 2 * mid]
+    if not left_u or not right_u:
+        return None
+    for side in (left_u, right_u):
+        tot, share = _alpha_share(side)
+        if tot >= 20 and share < GUTTER_MIN_ALPHA:
+            return None
+
+    # Separation check: genuine two-column prose has most lines either confined to one side or
+    # cleanly split by a ≥GUTTER_MIN_GAP pt gap across ``mid``.
+    if not small_zone:
+        left_only = right_only = gap_lines = 0
+        for ln in lines:
+            base = [u for u in ln if not _is_mark(u)]
+            if not base:
+                continue
+            ls = [u for u in base if (u.left + u.right) < 2 * mid]
+            rs = [u for u in base if (u.left + u.right) >= 2 * mid]
+            if not rs:
+                left_only += 1
+            elif not ls:
+                right_only += 1
+            else:
+                gap = min(u.left for u in rs) - max(u.right for u in ls)
+                if gap >= GUTTER_MIN_GAP:
+                    gap_lines += 1
+        respect = left_only + right_only + gap_lines
+        if respect < GUTTER_MIN_RESPECT * n_lines:
+            return None
+        if gap_lines + min(left_only, right_only) < 2:
+            return None
+    return g0, g1
 
 
 def _reorder_ltr_runs(units: list[Unit]) -> list[Unit]:
@@ -321,23 +426,63 @@ def _word_gap_limit(prev: Unit, u: Unit, rtl: bool) -> float:
     return SPACE_GAP
 
 
+def _attach_marks(base: list[Unit], marks: list[Unit]) -> list[Unit]:
+    """Attach combining marks immediately after their horizontally nearest base glyph.
+
+    In Unicode combining marks always follow their base character (both LTR and RTL). Sorting
+    marks by midpoint alongside letters puts floating French accents to the left of their vowel
+    (e.g. ``Fait̀ a`` instead of ``Fait à``).
+    """
+    if not marks or not base:
+        return base + marks
+    attached: list[list[Unit]] = [[] for _ in base]
+    centers = [(u.left + u.right) / 2 for u in base]
+    for m in marks:
+        mc = (m.left + m.right) / 2
+        best_i = min(
+            range(len(base)),
+            key=lambda i: (
+                0 if base[i].left - 1.0 <= mc <= base[i].right + 1.0 else 1,
+                abs(centers[i] - mc),
+            ),
+        )
+        attached[best_i].append(m)
+    out: list[Unit] = []
+    for u, ms in zip(base, attached, strict=True):
+        out.append(u)
+        out.extend(ms)
+    return out
+
+
 def _line_text(units: list[Unit], rtl: bool, spaced: set[tuple[int, int]]) -> str:
     if not units:
         return ""
-    h = statistics.median(u.height for u in units) or 1.0
-    ordered = sorted(units, key=lambda u: -(u.left + u.right) if rtl else (u.left + u.right))
-    letters = [u for u in ordered if not _is_mark(u)]
+    marks = [u for u in units if _is_mark(u)]
+    base = [u for u in units if not _is_mark(u)]
+    if not base:
+        return "".join(u.text for u in marks).strip()
+    # Tatweel (kashida) boxes are ~0.9 pt tall; exclude them so stretched Arabic lines don't
+    # collapse the line's glyph height and turn normal kerning into word spaces.
+    letter_heights = [u.height for u in base if u.text != _TATWEEL and u.height > 0]
+    h = (
+        statistics.median(letter_heights)
+        if letter_heights
+        else (statistics.median(u.height for u in base) or 1.0)
+    )
+    ordered_base = sorted(base, key=lambda u: -(u.left + u.right) if rtl else (u.left + u.right))
+    ordered = _attach_marks(ordered_base, marks)
     gaps = [
         max(0.0, (a.left - b.right) if rtl else (b.left - a.right))
-        for a, b in zip(letters, letters[1:], strict=False)
+        for a, b in zip(ordered_base, ordered_base[1:], strict=False)
     ]
     # Justified lines are sometimes letter-spaced: every gap grows. Gaps are judged against the
     # line's usual gap (most neighbours are inside a word), not against zero.
     usual = statistics.median(gaps) if gaps else 0.0
-    # Word boundaries: the PDF's own space glyphs, plus gaps wider than the limits. On a
-    # letter-spaced line, gap splits would outnumber the real spaces: trust the spaces there
-    # (and the number/letter transitions, which never carry a space glyph's doubt).
-    boundary: list[str | None] = []  # per unit: "space", "gap", "script" or None
+    wide_limit = WIDE_GAP_RTL if rtl else WIDE_GAP_LTR
+    # Word boundaries: the PDF's own space glyphs, plus gaps wider than the limits. On a genuinely
+    # letter-spaced line (elevated usual gap, gap splits outnumbering real spaces), trust the
+    # spaces, script transitions and wide column/cell gaps.
+    boundary: list[str | None] = []  # per unit: "space", "wide", "gap", "script" or None
     prev: Unit | None = None
     for u in ordered:
         if prev is None or _is_mark(u):
@@ -348,16 +493,18 @@ def _line_text(units: list[Unit], rtl: bool, spaced: set[tuple[int, int]]) -> st
         limit = _word_gap_limit(prev, u, rtl)
         if (prev.id, u.id) in spaced:
             boundary.append("space")
+        elif gap > wide_limit * h:
+            boundary.append("wide")
         elif gap > limit * h:
             boundary.append("script" if limit == SCRIPT_GAP else "gap")
         else:
             boundary.append(None)
         prev = u
     n_space, n_gap = boundary.count("space"), boundary.count("gap")
-    letter_spaced = n_space > 0 and n_gap > n_space
+    letter_spaced = n_space > 0 and n_gap > n_space and (rtl or usual > LETTER_SPACED_USUAL * h)
     words: list[list[Unit]] = []
     for u, kind in zip(ordered, boundary, strict=True):
-        split = kind in ("space", "script") or (kind == "gap" and not letter_spaced)
+        split = kind in ("space", "script", "wide") or (kind == "gap" and not letter_spaced)
         if kind == "gap" and rtl and words and _lone_letter(words[-1]):
             split = False  # Arabic has no one-letter words but و: a gap can't end one
         if not words or (split and not _is_mark(u)):
@@ -388,6 +535,8 @@ def _script_of(text: str) -> str:
 
 def _is_ltr_word(word: list[Unit]) -> bool:
     text = "".join(u.text for u in word)
+    if ".." in text:
+        return False  # dot leaders ("2020......") belong to RTL flow, not an LTR phrase
     return bool(_LTR_CHAR.match(text[0])) and all(
         _LTR_CHAR.match(c) or c in _LTR_JOINERS for c in text
     )
@@ -448,15 +597,17 @@ def _split_header(units: list[Unit], height: float) -> tuple[list[Unit], list[Un
 
     The header is a large title beside a small two-line date stack; laid out as one band it
     merges the three lines into one. It sits in the top ``HEADER_ZONE`` of the page, above a
-    vertical gap of at least ``HEADER_GAP`` points.
+    vertical gap of at least ``HEADER_GAP`` points (looking down to ``HEADER_LOOKAHEAD`` so a
+    body starting below 12% still exposes the gap under the header).
     """
-    zone = [u for u in units if u.bottom > height * (1 - HEADER_ZONE)]
+    header_floor = height * (1 - HEADER_ZONE)
+    zone = [u for u in units if u.bottom > height * (1 - HEADER_LOOKAHEAD)]
     if not zone:
         return [], units
     spans = sorted(((u.bottom, u.top) for u in zone), reverse=True)
     low = spans[0][0]
     for bottom, top in spans[1:]:
-        if low - top >= HEADER_GAP:
+        if low >= header_floor and low - top >= HEADER_GAP:
             cut = (low + top) / 2
             header = [u for u in units if u.bottom >= cut]
             return header, [u for u in units if u.bottom < cut]
@@ -468,7 +619,14 @@ def _header_lines(units: list[Unit], rtl: bool, spaced: set[tuple[int, int]]) ->
     """Header blocks side by side (split at wide gaps), each with its own lines."""
     if not units:
         return []
-    h = statistics.median(u.height for u in units)
+    letter_heights = [
+        u.height for u in units if u.text != _TATWEEL and not _is_mark(u) and u.height > 0
+    ]
+    h = (
+        statistics.median(letter_heights)
+        if letter_heights
+        else statistics.median(u.height for u in units)
+    )
     ordered = sorted(units, key=lambda u: u.left)
     blocks: list[list[Unit]] = [[ordered[0]]]
     reach = ordered[0].right
@@ -644,13 +802,33 @@ def _join_paragraphs(lines: list[tuple[float, str]]) -> str:
     return "\n".join(out)
 
 
-def layout_pages(data: bytes, rtl: bool) -> list[str]:
+def _body_chars(text: str) -> int:
+    """Character count excluding the running-header paragraph."""
+    paras = [p.strip() for p in text.split("\n\n") if p.strip()]
+    if len(paras) >= 2 and re.search(r"JOURNAL OFFICIEL|الجريدة الرسمية", paras[0]):
+        return sum(len(p) for p in paras[1:])
+    return sum(len(p) for p in paras)
+
+
+def layout_pages_with_sparse(
+    data: bytes, rtl: bool, *, sparse_chars: int = 120
+) -> tuple[list[str], list[int]]:
+    """``layout_pages`` plus 1-based page numbers that are image-backed and sparse."""
     doc = pdfium.PdfDocument(data)
     try:
-        pages = []
-        for page in doc:
-            pages.append(page_text(page, rtl))
+        pages: list[str] = []
+        sparse_images: list[int] = []
+        for idx, page in enumerate(doc, 1):
+            text = page_text(page, rtl)
+            pages.append(text)
+            if _body_chars(text) < sparse_chars and any(page.get_objects(filter=[3])):
+                sparse_images.append(idx)
             page.close()
-        return pages
+        return pages, sparse_images
     finally:
         doc.close()
+
+
+def layout_pages(data: bytes, rtl: bool) -> list[str]:
+    pages, _ = layout_pages_with_sparse(data, rtl)
+    return pages

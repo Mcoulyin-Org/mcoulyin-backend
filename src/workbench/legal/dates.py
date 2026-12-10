@@ -24,9 +24,9 @@ AR_MONTHS = {
 FR_DATE = re.compile(
     r"correspondant\s+au\s+(\d{1,2}|1er)\s*(?:er)?\s+([a-z]+)\s+(\d{4})", re.IGNORECASE
 )
-# "<day> <month> سنة <year>"; spaces are optional, some pages lose them ("سبتمبرسنة").
-# The Hijri date next to it uses "عام" and Hijri month names, so it never matches.
-AR_DATE = re.compile(r"(\d{1,2}|اول)\s*(" + "|".join(AR_MONTHS) + r")\s*سنة\s*(\d{4})")
+# "<day> <month> سنة|عام <year>"; spaces are optional, some pages lose them ("سبتمبرسنة").
+# The Hijri date next to it uses Hijri month names, so it never matches.
+AR_DATE = re.compile(r"(\d{1,2}|اول)\s*(" + "|".join(AR_MONTHS) + r")\s*(?:سنة|عام)\s*(\d{4})")
 
 _ARABIC_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _BIDI_AND_TATWEEL = re.compile("[‎‏‪-‮⁦-⁩ـ]")

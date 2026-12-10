@@ -132,3 +132,82 @@ def test_split_lines_keeps_pages_and_every_line() -> None:
     parts = lc.split_lines(long, lambda t: len(t.split()), max_tokens=4)
     assert all(len(lc.lines_text(p).split()) <= 4 for p in parts)
     assert " ".join(lc.lines_text(p) for p in parts) == "a b c. d e f. g h i j k l"
+
+
+def test_unnumbered_heading_never_steals_referenced_number() -> None:
+    title = (
+        "Arrêté interministériel du 24 Moharram 1442 correspondant au 12 septembre 2020 "
+        "fixant les modalités d'application du décret exécutif n° 20-211."
+    )
+    assert lc._number(title, "fr") is None
+    assert lc._number("Décret exécutif n° 20-211 du 12 septembre 2020", "fr") == "20-211"
+
+
+def test_multi_article_quote_stays_inside_amending_article() -> None:
+    lines = [
+        Line(10, "Art. 65. — Le code est complété comme suit :"),
+        Line(10, "« Art. 403 ter. — Premier alinéa."),
+        Line(10, "Art. 403 quater. — Deuxième alinéa."),
+        Line(10, "Art. 403. quinquies — Troisième alinéa. »"),
+        Line(11, "Art. 66. — Disposition suivante."),
+    ]
+    pieces = lc.split_pieces(lines, "fr")
+    arts = [p for p in pieces if p.kind == "article"]
+    assert [p.article for p in arts] == ["65", "66"]
+    assert "403 quater" in lc.piece_text(arts[0])
+    assert "403. quinquies" in lc.piece_text(arts[0])
+
+
+def test_arabic_al_muarrakh_mukarrar_5plus_and_unique_article() -> None:
+    page = (
+        "2\nالجريدة الرسمية للجمهورية الجزائرية / العدد 65\n8 ربيع الثاني عام 1447\n\n"
+        "نظام رقم 25-09 المؤرخ في 28 محرم عام 1447 الموافق 24 يوليو عام 2025.\n"
+        "يقرر ما يأتي :\n"
+        "المادة الوحيدة : تطبق أحكام هذا النظام.\n"
+        "المادة 403 مكرر 5 : فقرة أولى.\n"
+        "المادة 403 مكرر 11 : فقرة ثانية."
+    )
+    issue = lc.chunk_issue([COVER, page], "ar")
+    (reg,) = issue.texts
+    assert reg.text_type == "autre"
+    assert reg.number == "25-09"
+    assert reg.text_date == date(2025, 7, 24)
+    arts = [p for p in reg.pieces if p.kind == "article"]
+    assert [p.article for p in arts] == ["1", "403 sexies", "403 duodecies"]
+    assert arts[0].label == "المادة الوحيدة"
+
+
+def test_constitution_and_post_signature_content_preserved() -> None:
+    page3 = (
+        "3\nJOURNAL OFFICIEL DE LA REPUBLIQUE ALGERIENNE N° 82\n30 décembre 2020\n\n"
+        "Décret présidentiel n° 20-442 du 15 Joumada El Oula 1442\n"
+        "correspondant au 30 décembre 2020.\n"
+        "Décrète :\n"
+        "Article 1er. — La révision constitutionnelle est promulguée.\n"
+        "Fait à Alger, le 30 décembre 2020.\n"
+        "Abdelmadjid TEBBOUNE.\n"
+        "CONSTITUTION\n"
+        "DE LA REPUBLIQUE ALGERIENNE DEMOCRATIQUE ET POPULAIRE\n"
+        "PREAMBULE\n"
+        "Le peuple algérien est un peuple libre.\n"
+        "Article 1er. — L'Algérie est une République.\n"
+        "Art. 2. — L'Islam est la religion de l'Etat."
+    )
+    issue = lc.chunk_issue([COVER, page3], "fr")
+    assert len(issue.texts) == 2
+    decree, const = issue.texts
+    assert decree.number == "20-442"
+    assert const.text_date == date(2020, 12, 30)
+    assert [p.article for p in const.pieces if p.kind == "article"] == ["1", "2"]
+
+
+def test_false_headings_and_toc_lines_rejected_and_hyphens_rejoined() -> None:
+    assert lc._heading_match("Règlement des différends", "fr") is None
+    assert lc._heading_match("Arrêté du ...... portant agrément", "fr") is None
+    assert lc._article_heading("Article 1er. Terminologie ...................... 4", "fr") is None
+    assert lc.lines_text([Line(2, "minis-"), Line(2, "tère")]) == "ministère"
+    som = [Line(2, "Décret exécutif n° 21-205 .......... 3")]
+    texts = [
+        lc.Text([Line(3, "Décret exécutif n° 21-205")], "decret_executif", "21-205", None, [], "")
+    ]
+    assert lc.sommaire_match(som, texts) == (1, 1)
