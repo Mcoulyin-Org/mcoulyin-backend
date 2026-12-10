@@ -2,5 +2,6 @@
 
 from workbench.agent.deps import AgentDeps, configure
 from workbench.agent.router import solve, task_language
+from workbench.agent.wiring import configure_default
 
-__all__ = ["AgentDeps", "configure", "solve", "task_language"]
+__all__ = ["AgentDeps", "configure", "configure_default", "solve", "task_language"]
