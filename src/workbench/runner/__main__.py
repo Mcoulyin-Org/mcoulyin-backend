@@ -8,8 +8,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from workbench.agent import configure, configure_default
 from workbench.runner.bootstrap import configured_agents
-from workbench.runner.engine import run_file
+from workbench.runner.engine import RunSummary, run_file
 from workbench.runner.settings import RunnerSettings
 
 
@@ -34,7 +35,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Index passages JSONL file/dir into in-memory Qdrant instead of connecting to Qdrant",
     )
     parser.add_argument("--qdrant-url", default=None, help="Override QDRANT_URL")
-    parser.add_argument("--collection", default=None, help="Override RUN_PASSAGES_COLLECTION")
+    parser.add_argument("--collection", default=None, help="Override PASSAGES_COLLECTION")
     parser.add_argument("--record", type=Path, default=None, help="Record LLM replies to DIR")
     parser.add_argument("--replay", type=Path, default=None, help="Replay LLM replies from DIR")
     parser.add_argument("--no-verify", action="store_true", help="Disable claim verifier (A/B)")
@@ -48,7 +49,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _run_cli(args: argparse.Namespace, settings: RunnerSettings):
+async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSummary:
     if args.no_bootstrap:
         return await run_file(
             args.tasks,
@@ -57,14 +58,35 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings):
             resume=not args.no_resume,
             report_path=args.report,
         )
-    async with configured_agents(
-        runner_settings=settings,
-        passages_path=args.passages,
-        qdrant_url=args.qdrant_url,
-        collection=args.collection,
-        record_dir=args.record,
-        replay_dir=args.replay,
-    ):
+    custom_bootstrap = any(
+        (
+            args.passages,
+            args.qdrant_url,
+            args.collection,
+            args.record,
+            args.replay,
+            args.no_verify,
+        )
+    )
+    if custom_bootstrap:
+        async with configured_agents(
+            runner_settings=settings,
+            passages_path=args.passages,
+            qdrant_url=args.qdrant_url,
+            collection=args.collection,
+            record_dir=args.record,
+            replay_dir=args.replay,
+        ):
+            return await run_file(
+                args.tasks,
+                args.answers,
+                settings=settings,
+                resume=not args.no_resume,
+                report_path=args.report,
+            )
+
+    deps = await configure_default()
+    try:
         return await run_file(
             args.tasks,
             args.answers,
@@ -72,13 +94,14 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings):
             resume=not args.no_resume,
             report_path=args.report,
         )
+    finally:
+        configure(None)
+        if deps is not None:
+            await deps.retriever.client.close()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    if not args.tasks.is_file():
-        print(f"ERROR: tasks file not found: {args.tasks}", file=sys.stderr)
-        return 2
     if args.record and args.replay:
         print("ERROR: --record and --replay cannot be used together", file=sys.stderr)
         return 2
@@ -95,7 +118,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         updates["verify"] = False
     settings = base.model_copy(update=updates) if updates else base
 
-    summary = asyncio.run(_run_cli(args, settings))
+    try:
+        summary = asyncio.run(_run_cli(args, settings))
+    except FileNotFoundError:
+        print(f"ERROR: tasks file not found: {args.tasks}", file=sys.stderr)
+        return 2
     print(
         f"Wrote {summary.output_path} ({summary.total} tasks: "
         f"{summary.answered} answered, {summary.refused} refused, "
