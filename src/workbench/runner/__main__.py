@@ -8,7 +8,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from workbench.runner.engine import run_file
+from workbench.agent import configure_default
+from workbench.runner.engine import RunSummary, run_file
 from workbench.runner.settings import RunnerSettings
 
 
@@ -41,15 +42,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         updates["deadline_min"] = args.deadline_min
     settings = base.model_copy(update=updates) if updates else base
 
-    summary = asyncio.run(
-        run_file(
+    async def run() -> RunSummary:
+        await configure_default()  # retriever + LLM from settings; unset -> every task refused
+        return await run_file(
             args.tasks,
             args.answers,
             settings=settings,
             resume=not args.no_resume,
             report_path=args.report,
         )
-    )
+
+    summary = asyncio.run(run())
     print(
         f"Wrote {summary.output_path} ({summary.total} tasks: "
         f"{summary.answered} answered, {summary.refused} refused, "

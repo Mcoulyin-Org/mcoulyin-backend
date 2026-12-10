@@ -38,6 +38,9 @@ class RetrievalSettings(BaseSettings):
     rerank_model: str = Field(default=DEFAULT_RERANKER, validation_alias="RERANK_MODEL")
     models_dir: Path = Field(default=Path("/app/models"), validation_alias="MODELS_DIR")
     qdrant_collection: str = Field(default="mcclub", validation_alias="QDRANT_COLLECTION")
+    # The gazette passage index the agents search (retrieval/passages.py); the same default
+    # as eval/legal/run_retrieval.py --collection.
+    passages_collection: str = Field(default="jo_passages", validation_alias="PASSAGES_COLLECTION")
 
     # Fusion (Qdrant server-side)
     fusion: Literal["rrf", "dbsf"] = "rrf"
