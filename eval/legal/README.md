@@ -39,6 +39,12 @@ uv run python -m eval.legal.score out/dev.json --trace out/dev.trace.jsonl --pas
 
 # Re-run and re-score with zero LLM quota spent
 ./run eval/legal/tasks_dev.json out/dev.json --replay eval/legal/recordings --no-resume
+
+# Compare two runs (metric deltas + regressions + fixes for PR descriptions)
+uv run python -m eval.legal.compare eval/results/legal/A.json eval/results/legal/B.json
+
+# Watch specific hard cases in the scorecard report
+uv run python -m eval.legal.score out/dev.json --watch qa_ar_003 qa_fr_012 --label fix-ar
 ```
 
-Reports are written to `eval/results/legal/<UTC>-<label>.{json,md}`.
+Reports are written to `eval/results/legal/<UTC>-<label>.{json,md}` (log major runs in `eval/results/legal/README.md`).

@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 from eval.legal import metrics as m
 from eval.legal.judge import LegalJudge
+from eval.legal.perturb import flip_rate
 from eval.legal.schemas import (
     BriefLabel,
     DocLabel,
@@ -32,6 +33,7 @@ from eval.legal.schemas import (
     load_doc_labels,
     load_qa_labels,
 )
+from eval.metrics import fold
 from workbench.legal.models import AnswerRecord, Passage, Trace
 
 REPO = Path(__file__).resolve().parents[2]
@@ -157,6 +159,10 @@ def _score_qa_item(
     gold_ok, missing_gold = m.gold_match(record.answer, label.gold)
     cit_m = m.citation_key_metrics(record.passages, gold_keys)
     cit_em = bool(cit_m["exact_match"]) if gold_keys else bool(record.citations)
+    evidence_ok: bool | None = None
+    if label.evidence and passages:
+        cited_blob = fold(" ".join(passages[p].text for p in record.passages if p in passages))
+        evidence_ok = any(fold(ev) in cited_blob for ev in label.evidence)
 
     judge_out: dict[str, Any] | None = None
     judge_unfaithful = False
@@ -192,6 +198,7 @@ def _score_qa_item(
         "missing_gold": missing_gold,
         "citation_em": cit_em,
         "citation_f1_key": cit_m["f1"],
+        "evidence_ok": evidence_ok,
         "language_ok": lang_ok,
         "citation_lang_ok": cit_lang_ok,
         "script_purity": purity,
@@ -293,6 +300,7 @@ def evaluate_answers(
     passages_path: Path | None = None,
     judge: LegalJudge | None = None,
     only_split: str = "all",
+    watch_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Grade ``answers_path`` across Q&A, documents, briefs, bilingual parity and traces."""
     raw = json.loads(answers_path.read_text(encoding="utf-8"))
@@ -340,19 +348,38 @@ def evaluate_answers(
         }
 
     causes = Counter(r["cause"] for r in qa_rows if r.get("cause"))
+    cause_breakdown: dict[str, dict[str, Any]] = {}
+    for cause_name in sorted(causes, key=lambda c: -causes[c]):
+        matching = [r for r in qa_rows if r.get("cause") == cause_name]
+        cause_breakdown[cause_name] = {
+            "total": len(matching),
+            "fr": sum(1 for r in matching if r["lang"] == "fr"),
+            "ar": sum(1 for r in matching if r["lang"] == "ar"),
+            "ids": [r["id"] for r in matching],
+        }
+
+    overall_fail = sum(1 for r in qa_rows if not r["passed"]) / len(qa_rows) if qa_rows else 0.0
     by_slice: dict[str, dict[str, Any]] = {}
     slice_buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in qa_rows:
         for sl in r.get("slices", ()):
             slice_buckets[sl].append(r)
     for sl, items in sorted(slice_buckets.items()):
+        passed_n = sum(1 for i in items if i["passed"])
+        failed_n = len(items) - passed_n
+        fail_rate = failed_n / len(items) if items else 0.0
+        lift = round(fail_rate / overall_fail, 2) if overall_fail > 0 else 0.0
         by_slice[sl] = {
             "n": len(items),
-            "passed": sum(1 for i in items if i["passed"]),
+            "passed": passed_n,
+            "failed": failed_n,
             "rate": m.mean([float(i["passed"]) for i in items]),
+            "fail_rate": round(fail_rate, 4),
+            "lift": lift,
         }
 
     valid_rows = [r for r in all_rows if r["schema_ok"]]
+    ev_ran = [float(r["evidence_ok"]) for r in ans_rows if r.get("evidence_ok") is not None]
     metrics: dict[str, Any] = {
         "tasks_evaluated": len(all_rows),
         "schema_errors": schema_errors,
@@ -365,6 +392,8 @@ def evaluate_answers(
         "qa_gold_parity_gap": m.parity_gap(fr_gold, ar_gold),
         "citation_em_rate": m.mean([float(r["citation_em"]) for r in ans_rows]),
         "citation_f1_key": m.mean([float(r["citation_f1_key"]) for r in ans_rows]),
+        "evidence_rate": m.mean(ev_ran),
+        "flip_rate": flip_rate(qa_rows),
         "must_not_hits": sum(len(r.get("must_not_hits", ())) for r in qa_rows),
         **ref_m,
     }
@@ -401,11 +430,38 @@ def evaluate_answers(
             "models": dict(Counter(t.model for t in trace_list)),
         }
 
+    row_by_id = {r["id"]: r for r in all_rows}
+    watched = {
+        wid: (
+            "pass"
+            if row_by_id[wid]["passed"]
+            else f"fail ({row_by_id[wid].get('cause') or 'failed'})"
+        )
+        if wid in row_by_id
+        else "not_found"
+        for wid in watch_ids
+    }
+    failures = [
+        {
+            "id": r["id"],
+            "kind": r["kind"],
+            "lang": r["lang"],
+            "cause": r.get("cause") or "failed",
+            "detail": r.get("integrity_err")
+            or (f"missing gold: {r['missing_gold']}" if r.get("missing_gold") else ""),
+        }
+        for r in all_rows
+        if not r["passed"]
+    ]
+
     return {
         "metrics": metrics,
         "by_lang": by_lang,
         "by_slice": by_slice,
         "causes": dict(causes),
+        "cause_breakdown": cause_breakdown,
+        "watched": watched,
+        "failures": failures,
         "ops": ops,
         "qa": qa_rows,
         "docs": doc_rows,
@@ -455,14 +511,34 @@ def render_markdown(
             f"| {lang} | {g['answerable']} | {g['gold_rate']} | {g['citation_em_rate']} "
             f"| {g['language_match_rate']} | {g['unanswerable']} | {g['refusal_recall']} |"
         )
-    if summary["causes"]:
-        lines += ["", "## Why Q&A Cases Failed", "", "| Cause | Count |", "|---|---|"]
-        for cause, n in sorted(summary["causes"].items(), key=lambda kv: -kv[1]):
-            lines.append(f"| {cause} | {n} |")
+    if summary.get("cause_breakdown"):
+        lines += [
+            "",
+            "## Why Q&A Cases Failed",
+            "",
+            "| Cause | Total | FR | AR | Cases |",
+            "|---|---|---|---|---|",
+        ]
+        for cause, info in summary["cause_breakdown"].items():
+            shown = ", ".join(info["ids"][:10]) + (" ..." if len(info["ids"]) > 10 else "")
+            lines.append(f"| {cause} | {info['total']} | {info['fr']} | {info['ar']} | {shown} |")
     if summary["by_slice"]:
-        lines += ["", "## By Slice", "", "| Slice | Passed | Rate |", "|---|---|---|"]
-        for sl, g in summary["by_slice"].items():
-            lines.append(f"| {sl} | {g['passed']}/{g['n']} | {g['rate']} |")
+        lines += [
+            "",
+            "## By Slice (failure lift)",
+            "",
+            "| Slice | Passed | Failed | Rate | Lift |",
+            "|---|---|---|---|---|",
+        ]
+        for sl, g in sorted(summary["by_slice"].items(), key=lambda kv: -kv[1].get("lift", 0)):
+            lines.append(
+                f"| {sl} | {g['passed']}/{g['n']} | {g.get('failed', 0)} "
+                f"| {g['rate']} | {g.get('lift', 0)} |"
+            )
+    if summary.get("watched"):
+        lines += ["", "## Watched Cases", "", "| Case | Status |", "|---|---|"]
+        for wid, st in summary["watched"].items():
+            lines.append(f"| {wid} | {st} |")
     if summary["ops"]:
         ops = summary["ops"]
         lines += [
@@ -473,6 +549,18 @@ def render_markdown(
             f"- Avg LLM calls/task: {ops['avg_llm_calls']}",
             f"- Models: `{ops['models']}`",
         ]
+    if summary.get("failures"):
+        lines += [
+            "",
+            "<details><summary>All failed cases</summary>",
+            "",
+            "| Case | Kind | Lang | Cause | Detail |",
+            "|---|---|---|---|---|",
+        ]
+        for f in summary["failures"]:
+            detail = str(f.get("detail") or "").replace("|", "/")
+            lines.append(f"| {f['id']} | {f['kind']} | {f['lang']} | {f['cause']} | {detail} |")
+        lines += ["", "</details>"]
     return "\n".join(lines) + "\n"
 
 
@@ -486,6 +574,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--split", choices=("dev", "test", "all"), default="all")
     parser.add_argument("--judge", action="store_true", help="Enable cached EVAL_JUDGE_* scoring")
     parser.add_argument("--max-judge-calls", type=int, default=60)
+    parser.add_argument("--watch", nargs="*", default=(), help="Track specific case IDs in report")
     parser.add_argument("--thresholds", type=Path, default=THRESHOLDS)
     parser.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args(argv)
@@ -500,6 +589,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         passages_path=args.passages,
         judge=judge,
         only_split=args.split,
+        watch_ids=args.watch,
     )
     thresholds = json.loads(args.thresholds.read_text(encoding="utf-8"))
     scorecard = evaluate_scorecard(summary["metrics"], thresholds)

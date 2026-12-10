@@ -38,6 +38,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--collection", default=None, help="Override PASSAGES_COLLECTION")
     parser.add_argument("--record", type=Path, default=None, help="Record LLM replies to DIR")
     parser.add_argument("--replay", type=Path, default=None, help="Replay LLM replies from DIR")
+    parser.add_argument(
+        "--max-llm-calls", type=int, default=None, help="Cap recorded LLM calls per eval run"
+    )
     parser.add_argument("--no-verify", action="store_true", help="Disable claim verifier (A/B)")
     parser.add_argument(
         "--no-bootstrap",
@@ -76,6 +79,7 @@ async def _run_cli(args: argparse.Namespace, settings: RunnerSettings) -> RunSum
             collection=args.collection,
             record_dir=args.record,
             replay_dir=args.replay,
+            max_llm_calls=args.max_llm_calls,
         ):
             return await run_file(
                 args.tasks,
