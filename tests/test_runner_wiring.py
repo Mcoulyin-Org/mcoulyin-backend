@@ -337,6 +337,26 @@ def test_cli_max_llm_calls_and_env_forwarding(monkeypatch, tmp_path: Path, capsy
     assert seen_custom[0]["collection"] == "custom_jo"
     monkeypatch.delenv("RUN_PASSAGES_COLLECTION")
 
+    # --qdrant-path and RUN_QDRANT_PATH route to configured_agents; conflict with --qdrant-url fails
+    assert (
+        cli_main(
+            [
+                str(tasks),
+                str(answers),
+                "--qdrant-url",
+                "http://localhost:6333",
+                "--qdrant-path",
+                str(tmp_path / "q"),
+            ]
+        )
+        == 2
+    )
+    seen_custom.clear()
+    monkeypatch.setenv("RUN_QDRANT_PATH", str(tmp_path / "local_qdrant"))
+    assert cli_main([str(tasks), str(answers)]) == 0
+    assert seen_custom[0]["qdrant_path"] == tmp_path / "local_qdrant"
+    monkeypatch.delenv("RUN_QDRANT_PATH")
+
     # Default configure_default() path applies RUN_VERIFY=false and wraps generators
     class DummyClient:
         async def close(self):

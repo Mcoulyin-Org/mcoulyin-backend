@@ -240,6 +240,7 @@ async def _run_qdrant_eval(
     *,
     passages_path: Path,
     qdrant_url: str | None,
+    qdrant_path: Path | None,
     collection: str,
     only_split: str,
 ) -> dict[str, Any]:
@@ -256,13 +257,14 @@ async def _run_qdrant_eval(
     dense = get_dense_encoder(ing)
     sparse = get_sparse_encoder(ing)
     reranker = get_reranker(ret)
-    client = (
-        AsyncQdrantClient(url=qdrant_url, check_compatibility=False)
-        if qdrant_url
-        else AsyncQdrantClient(location=":memory:")
-    )
+    if qdrant_path is not None:
+        client = AsyncQdrantClient(path=str(qdrant_path))
+    elif qdrant_url:
+        client = AsyncQdrantClient(url=qdrant_url, check_compatibility=False)
+    else:
+        client = AsyncQdrantClient(location=":memory:")
     try:
-        if not qdrant_url:
+        if qdrant_path is None and not qdrant_url:
             passages = load_passages(passages_path)
             await create_collection(client, collection, dense.dim)
             await upsert_passages(client, collection, passages, dense, sparse)
@@ -286,10 +288,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--passages", type=Path, default=Path("data/passages"))
     parser.add_argument("--backend", choices=("lexical", "qdrant"), default="lexical")
     parser.add_argument("--qdrant-url", default=None, help="Live Qdrant URL (omit for :memory:)")
+    parser.add_argument(
+        "--qdrant-path",
+        type=Path,
+        default=None,
+        help="Local on-disk Qdrant directory (matches scripts/jo_index.py --qdrant-path)",
+    )
     parser.add_argument("--collection", default="jo_passages", help="Qdrant passage collection")
     parser.add_argument("--split", choices=("dev", "test", "all"), default="all")
     parser.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args(argv)
+    if args.qdrant_url and args.qdrant_path is not None:
+        print("ERROR: pass at most one of --qdrant-url or --qdrant-path", file=sys.stderr)
+        return 2
 
     labels = load_qa_labels(args.labels)
     if args.backend == "qdrant":
@@ -298,6 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 labels,
                 passages_path=args.passages,
                 qdrant_url=args.qdrant_url,
+                qdrant_path=args.qdrant_path,
                 collection=args.collection,
                 only_split=args.split,
             )
