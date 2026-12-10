@@ -34,6 +34,23 @@ def test_the_answer_language_follows_the_task(task, language):
     assert task_language(task) == language
 
 
+@pytest.mark.parametrize(
+    ("question", "language"),
+    [
+        ("Combien de membres compte la « لجنة الأخلاقيات والأدبيات » de l'agence ?", "fr"),
+        ("Que signifie « خدمة مؤداة » ?", "fr"),
+        ("من يرقم ويؤشر على « les registres et ordonnanciers » في الصيدليات؟", "ar"),
+        ("كم عدد الشخصيات العلمية في « conseil scientifique » للوكالة؟", "ar"),
+        ("ما هي المدة القصوى للـ CDD؟", "ar"),
+        ("Art. 12 bis ?", "fr"),
+        ("« المادة 5 »", "ar"),
+        ('Que veut dire "التخصيص الخاص" ?', "fr"),
+    ],
+)
+def test_a_quoted_term_in_the_other_language_does_not_switch_the_answer(question, language):
+    assert task_language(Task(id="q", question=question)) == language
+
+
 def test_english_tasks_are_answered_in_french():
     assert task_language(Task(id="q", question="What is the maximum length of a CDD?")) == "fr"
 
