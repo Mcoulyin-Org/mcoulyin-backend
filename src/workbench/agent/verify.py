@@ -9,11 +9,11 @@ It fails open: an unusable verdict keeps the reply as it was. A false refusal co
 wrong citation, and the renderer already guarantees every citation names a retrieved passage.
 """
 
-import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
+from workbench.agent.budget import json_object
 from workbench.answer import cited_labels, strip_labels
 from workbench.legal.models import Passage
 from workbench.llm.client import GenerationResult, GenerationUsage
@@ -24,7 +24,6 @@ Call = Callable[[str, str], Awaitable[GenerationResult]]
 # A claim ends at a sentence end followed by spaces, or at a line break (list items).
 _BOUNDARY = re.compile(r"(?<=[.!?؟])[ \t]+|\n+")
 _LEADING_LABELS = re.compile(r"^\s*(?:[\[【［][^\[\]【】［］]*[\]】］]\s*)+")
-_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 _TRUE = {"true", "yes", "oui", "supported", "1"}
 _FALSE = {"false", "no", "non", "unsupported", "not supported", "0"}
 
@@ -74,14 +73,8 @@ def split_claims(reply: str, count: int) -> list[Claim]:
 
 def parse_verdicts(reply: str) -> dict[int, bool] | None:
     """``{claim id: supported}`` from the verifier's reply, or None when it is unusable."""
-    found = _OBJECT.search(reply or "")
-    if found is None:
-        return None
-    try:
-        data = json.loads(found.group())
-    except json.JSONDecodeError:
-        return None
-    items = data.get("claims") if isinstance(data, dict) else None
+    data = json_object(reply)
+    items = data.get("claims") if data else None
     if not isinstance(items, list):
         return None
     verdicts: dict[int, bool] = {}
@@ -100,6 +93,43 @@ def parse_verdicts(reply: str) -> dict[int, bool] | None:
     return verdicts or None
 
 
+@dataclass(frozen=True)
+class Verdicts:
+    """Which claims their passages state: ``supported[k]`` for the k-th claim (0-based)."""
+
+    supported: list[bool | None]  # None: not judged (left out of the verdict, or no call)
+    usage: GenerationUsage = GenerationUsage(llm_calls=0)
+    error: str | None = None
+
+
+async def verify_claims(
+    claims: Sequence[tuple[str, Sequence[int]]], passages: Sequence[Passage], call: Call
+) -> Verdicts:
+    """Judge each (claim text, cited labels) against those passages, in one call.
+
+    ``passages[0]`` is ``[S1]``. Claims with no label are not judged. On a failed call or an
+    unusable verdict, nothing is judged and ``error`` says why.
+    """
+    judged = [(i, text, tuple(labels)) for i, (text, labels) in enumerate(claims) if labels]
+    supported: list[bool | None] = [None] * len(claims)
+    if not judged:
+        return Verdicts(supported)
+    cited = sorted({n for _, _, labels in judged for n in labels})
+    system, user = build_verify_prompt(
+        [(k, text, labels) for k, (_, text, labels) in enumerate(judged, start=1)],
+        [(n, passages[n - 1]) for n in cited],
+    )
+    result = await call(system, user)
+    if not result.ok:
+        return Verdicts(supported, result.usage, result.error)
+    verdicts = parse_verdicts(result.text or "")
+    if verdicts is None:
+        return Verdicts(supported, result.usage, "invalid_verdict")
+    for k, (i, _, _) in enumerate(judged, start=1):
+        supported[i] = verdicts.get(k)
+    return Verdicts(supported, result.usage)
+
+
 async def verify_reply(reply: str, passages: Sequence[Passage], call: Call) -> Verification:
     """Check every labelled claim of ``reply`` against its passages in one call.
 
@@ -107,21 +137,15 @@ async def verify_reply(reply: str, passages: Sequence[Passage], call: Call) -> V
     kept. The removed claim keeps any label it carried for the claim before it.
     """
     claims = split_claims(reply, len(passages))
-    labelled = [(i, c) for i, c in enumerate(claims) if c.labels]
+    labelled = [i for i, c in enumerate(claims) if c.labels]
     if not labelled:
         return Verification(reply, 0)
-    cited = sorted({n for _, c in labelled for n in c.labels})
-    system, user = build_verify_prompt(
-        [(k, strip_labels(c.text), c.labels) for k, (_, c) in enumerate(labelled, start=1)],
-        [(n, passages[n - 1]) for n in cited],
+    verdicts = await verify_claims(
+        [(strip_labels(c.text), c.labels) for c in claims], passages, call
     )
-    result = await call(system, user)
-    if not result.ok:
-        return Verification(reply, len(labelled), usage=result.usage, error=result.error)
-    verdicts = parse_verdicts(result.text or "")
-    if verdicts is None:
-        return Verification(reply, len(labelled), usage=result.usage, error="invalid_verdict")
-    drop = {i for k, (i, _) in enumerate(labelled, start=1) if verdicts.get(k) is False}
+    if verdicts.error:
+        return Verification(reply, len(labelled), usage=verdicts.usage, error=verdicts.error)
+    drop = {i for i in labelled if verdicts.supported[i] is False}
     kept = []
     for i, claim in enumerate(claims):
         if i not in drop:
@@ -132,5 +156,5 @@ async def verify_reply(reply: str, passages: Sequence[Passage], call: Call) -> V
         reply="".join(kept).strip(),
         checked=len(labelled),
         dropped=[strip_labels(claims[i].text) for i in sorted(drop)],
-        usage=result.usage,
+        usage=verdicts.usage,
     )

@@ -13,6 +13,7 @@ import time
 
 import structlog
 
+from workbench.agent.budget import Budget
 from workbench.agent.deps import AgentDeps, Generator
 from workbench.agent.verify import verify_reply
 from workbench.answer import LegalAnswer, render_legal
@@ -108,30 +109,8 @@ def _arms(rewrite: QueryRewrite | None, question: str) -> list[tuple[str, Langua
     return arms
 
 
-class _Budget:
-    """Counts LLM calls and tokens into the trace; refuses a call past the limit."""
-
-    def __init__(self, trace: Trace, limit: int) -> None:
-        self.trace = trace
-        self.limit = limit
-        self.used = 0
-
-    @property
-    def left(self) -> int:
-        return self.limit - self.used
-
-    async def call(self, generator: Generator, system: str, user: str) -> GenerationResult:
-        if self.left <= 0:
-            raise RuntimeError("LLM call budget spent")
-        result = await generator.generate(system, user)
-        self.used += result.usage.llm_calls
-        self.trace.prompt_tokens += result.usage.prompt_tokens
-        self.trace.completion_tokens += result.usage.completion_tokens
-        return result
-
-
 async def _rewrite(
-    deps: AgentDeps, question: str, trace: Trace, budget: _Budget
+    deps: AgentDeps, question: str, trace: Trace, budget: Budget
 ) -> QueryRewrite | None:
     if deps.rewriter is None:
         return None
@@ -157,7 +136,7 @@ async def _rewrite(
 class _Counted:
     """A generator whose calls go through the budget (the rewriter calls it directly)."""
 
-    def __init__(self, generator: Generator, budget: _Budget) -> None:
+    def __init__(self, generator: Generator, budget: Budget) -> None:
         self.generator = generator
         self.budget = budget
 
@@ -197,7 +176,7 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
     question = " ".join(t for t in (task.question, task.instruction) if t)
     language = trace.language
     trace.model = deps.model
-    budget = _Budget(trace, MAX_LLM_CALLS)
+    budget = Budget(trace, MAX_LLM_CALLS)
     rewrite = await _rewrite(deps, question, trace, budget)
     arms = _arms(rewrite, question)
     keys = named_texts(" ".join([question, *(t for t, _ in arms)]))
@@ -268,7 +247,7 @@ async def _verify(
     passages: list[Passage],
     twins: dict[str, Passage],
     trace: Trace,
-    budget: _Budget,
+    budget: Budget,
 ) -> LegalAnswer:
     """Drop the claims their passages do not state, then render what is left."""
     started = time.perf_counter()
