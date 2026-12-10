@@ -510,10 +510,10 @@ Mirror the `samples.json` question styles as soon as we get it at kickoff.
 
 | Person | Owns | First deliverable | Files |
 |---|---|---|---|
-| **P1 Corpus** | Scraper, extraction + AR cleanup, legal chunker, metadata, FR↔AR links, indexing, collection report | Passage schema (with everyone) + 20 issues of passages by Thu 23:30 | `scripts/jo_*.py`, `ingest/legal_chunk.py`, `legal/models.py`, `text/normalize.py` |
-| **P2 Agent** | Q&A loop, prompts, citation rendering, refusal, verifier, check + draft agents, traces | Q&A on the 20-issue fixture by Fri 04:00 | `agent/`, `llm/prompts.py`, `answer.py` |
-| **P3 Run / eval / gateway** | Runner + validator + watchdog, eval set tooling and scoring, AI gateway + Ollama, rate-limit config, run rehearsals | Always-valid `./run` (all refused) by Thu 23:00 | `runner/`, `eval/legal/`, `llm/providers.py`, `run` |
-| **P4 UI / docs / pitch** | Web UI (Ask, Check, Draft, passage panel, PDF viewer, RTL), fictional test documents + briefs, README, approach note, costs, demo, pitch | UI shell on mock answers by Fri 06:00 | `ui/`, `api/`, `README.md`, `LICENSE`, `eval/legal/files/` |
+| **P1 Corpus** (`nisbenz`) | Scraper, extraction + AR cleanup, legal chunker, metadata, FR↔AR links, indexing, collection report | Passage schema (with everyone) + 20 issues of passages by Thu 23:30 | `scripts/jo_*.py`, `ingest/legal_chunk.py`, `legal/models.py`, `text/normalize.py` |
+| **P2 Agent** (`rmz-24`) | Q&A loop, prompts, citation rendering, refusal, verifier, check + draft agents, traces | Q&A on the 20-issue fixture by Fri 04:00 | `agent/`, `llm/prompts.py`, `answer.py` |
+| **P3 Run / eval / gateway** (`abdelrzz9`) | Runner + validator + watchdog, eval set tooling and scoring, AI gateway + Ollama, rate-limit config, run rehearsals | Always-valid `./run` (all refused) by Thu 23:00 | `runner/`, `eval/legal/`, `llm/providers.py`, `run` |
+| **P4 UI / docs / pitch** (`AnisCHD`) | Web UI (Ask, Check, Draft, passage panel, PDF viewer, RTL), fictional test documents + briefs, README, approach note, costs, demo, pitch | UI shell on mock answers by Fri 06:00 | `ui/`, `api/`, `README.md`, `LICENSE`, `eval/legal/files/` |
 
 Everyone writes test questions (≥ 30 each, 15 FR + 15 AR). P4 writes the planted-defect documents.
 
