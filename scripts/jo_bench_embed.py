@@ -725,7 +725,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     reranker: OnnxReranker | None = None
     if args.reranker != "none":
         spec = RERANKERS[args.reranker]
-        reranker = OnnxReranker(spec, args.models_dir / "reranker", threads=args.threads)
+        reranker = OnnxReranker(
+            spec, args.models_dir / "reranker" / spec.slug, threads=args.threads
+        )
 
     device = ji.resolve_device(args.device)
     results: list[dict[str, Any]] = []
