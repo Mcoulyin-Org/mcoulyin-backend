@@ -31,6 +31,10 @@ MAX_ROUNDS = 3
 MAX_LLM_CALLS = 5
 MAX_CONTEXT_PASSAGES = 12  # whole articles can add parts beyond the top 8 hits
 
+EMPTY_REASON: dict[Language, str] = {
+    "fr": "La question est vide : il n'y a rien à rechercher.",
+    "ar": "السؤال فارغ: لا يوجد ما يمكن البحث عنه.",
+}
 NOT_FOUND_REASON: dict[Language, str] = {
     "fr": "Les textes du Journal officiel de notre collection ne permettent pas de répondre "
     "à cette question.",
@@ -237,6 +241,10 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
     question = " ".join(t for t in (task.question, task.instruction) if t)
     language = trace.language
     trace.model = deps.model
+    if not any(ch.isalnum() for ch in task.question or ""):  # "   ", "?!": nothing to search
+        trace.add("error", "Empty question: refused")
+        trace.outcome = "refused"
+        return AnswerRecord.refusal(task.id, EMPTY_REASON[language])
     budget = Budget(trace, MAX_LLM_CALLS)
     rewrite = await _rewrite(deps, question, trace, budget)
     arms = _arms(rewrite, question)
