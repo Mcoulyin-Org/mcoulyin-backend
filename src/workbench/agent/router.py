@@ -6,18 +6,20 @@ trace that says why. Once ``deps.configure`` has run, questions go to the Q&A ag
 to the check agent and briefs to the drafting agent; until then every task is refused.
 """
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import structlog
+from pydantic import PrivateAttr
 
 from workbench.agent.check import check_document
 from workbench.agent.deps import AgentDeps, configured
 from workbench.agent.draft import draft_document
 from workbench.agent.language import script_language
 from workbench.agent.qa import answer_question
-from workbench.legal.models import AnswerRecord, Language, Task, TaskKind, Trace
+from workbench.legal.models import AnswerRecord, Language, Task, TaskKind, Trace, TraceStep
 
 log = structlog.get_logger(__name__)
 
@@ -34,6 +36,35 @@ REFUSAL_ERROR: dict[Language, str] = {
 }
 
 Agent = Callable[[Task, Trace, Path | None, AgentDeps | None], Awaitable[AnswerRecord]]
+StepCallback = Callable[[TraceStep], Awaitable[None]]
+
+# How long ``solve`` waits, once the task is done, for the callback to take the last steps.
+STEP_DRAIN_SECONDS = 5.0
+
+
+class _LiveTrace(Trace):
+    """A trace that also queues each step as it is added, for ``solve(on_step=...)``."""
+
+    _queue: "asyncio.Queue[TraceStep | None]" = PrivateAttr(default_factory=asyncio.Queue)
+
+    def add(self, kind, title, **fields) -> TraceStep:
+        step = super().add(kind, title, **fields)
+        self._queue.put_nowait(step)
+        return step
+
+
+async def _deliver(trace: _LiveTrace, on_step: StepCallback) -> None:
+    """Hand each step to ``on_step`` in order. A callback that raises is logged, never fatal."""
+    while (step := await trace._queue.get()) is not None:
+        try:
+            await on_step(step)
+        except Exception as exc:  # a UI bug must not break the task
+            log.warning(
+                "agent.on_step_failed",
+                task_id=trace.task_id,
+                step=step.index,
+                error=type(exc).__name__,
+            )
 
 
 def task_language(task: Task) -> Language:
@@ -73,13 +104,21 @@ AGENTS: dict[TaskKind, Agent] = {
 
 
 async def solve(
-    task: Task, *, base_dir: Path | None = None, deps: AgentDeps | None = None
+    task: Task,
+    *,
+    base_dir: Path | None = None,
+    deps: AgentDeps | None = None,
+    on_step: StepCallback | None = None,
 ) -> tuple[AnswerRecord, Trace]:
     """Solve one task. Never raises: any failure becomes a refused record.
 
     ``base_dir`` is the task file's directory; a document task's ``files/…`` path is resolved
     against it (the current directory when None). ``deps`` defaults to what
-    ``workbench.agent.configure`` set.
+    ``workbench.agent.configure`` set. ``on_step`` (the UI's live view) is awaited once per
+    step, in order, as the agent adds it, the last one included, all before ``solve`` returns.
+    It runs beside the agent, so a slow callback never slows the task; one that raises is
+    logged and skipped, and one still busy ``STEP_DRAIN_SECONDS`` after the task ends is
+    cancelled. The returned trace is the same either way.
     """
     start = time.perf_counter()
     try:
@@ -87,7 +126,27 @@ async def solve(
     except Exception:  # language detection must not cost us the record
         log.exception("agent.language_failed", task_id=task.id)
         language = "fr"
-    trace = Trace(task_id=task.id, task_kind=task.kind, language=language, model=NO_MODEL)
+    fields = {"task_id": task.id, "task_kind": task.kind, "language": language, "model": NO_MODEL}
+    if on_step is None:
+        return await _solve(task, Trace(**fields), base_dir, deps, start)
+    live = _LiveTrace(**fields)
+    delivery = asyncio.create_task(_deliver(live, on_step))
+    try:
+        record, trace = await _solve(task, live, base_dir, deps, start)
+    except BaseException:  # cancelled (the runner's timeout): stop delivering too
+        delivery.cancel()
+        raise
+    live._queue.put_nowait(None)
+    try:
+        await asyncio.wait_for(delivery, STEP_DRAIN_SECONDS)
+    except TimeoutError:
+        log.warning("agent.on_step_timeout", task_id=task.id)
+    return record, Trace(**{name: getattr(trace, name) for name in Trace.model_fields})
+
+
+async def _solve(
+    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None, start: float
+) -> tuple[AnswerRecord, Trace]:
     try:
         record = await AGENTS[task.kind](task, trace, base_dir, deps or configured())
         if record.id != task.id:
@@ -96,7 +155,7 @@ async def solve(
         log.exception("agent.failed", task_id=task.id, kind=task.kind)
         trace.add("error", f"{type(exc).__name__}: agent failed", detail={"error": repr(exc)[:300]})
         trace.outcome = "error"
-        record = AnswerRecord.refusal(task.id, REFUSAL_ERROR[language])
+        record = AnswerRecord.refusal(task.id, REFUSAL_ERROR[trace.language])
     trace.llm_calls = sum(step.llm_calls for step in trace.steps)
     trace.duration_ms = int((time.perf_counter() - start) * 1000)
     return record, trace

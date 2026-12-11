@@ -22,8 +22,11 @@ dicts, which are not frozen: P2 keeps this note in step with the code, and the t
   panel (PRD §4.3).
 - `title` is plain English for the developer view. User-facing text (answers, reasons, findings,
   drafts) is always in the task's language.
-- Steps are appended in the order they ran. `solve` returns the trace when the task is done. To
-  stream steps live, ask P2 for a callback: don't poll the object.
+- Steps are appended in the order they ran. To stream them live, pass
+  `solve(task, on_step=callback)`: `await callback(step)` runs once per step, in order, as soon
+  as the agent adds it, the final `answer` step included, and all calls finish before `solve`
+  returns. A callback that raises is logged and skipped; one still busy 5 s after the task
+  ends is cancelled. It never slows or breaks the task, and the returned trace is the same.
 
 ## Outcomes
 

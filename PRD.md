@@ -443,7 +443,7 @@ flowchart LR
 
 Design rules:
 - **Naming is one setting:** the product name appears only through `APP_NAME` (UI title, API title, run report, README header). Code, imports, env vars, Docker services and passage IDs never contain it, so choosing or changing the name breaks nothing.
-- **One core, two front-ends:** `agent.solve(task) -> (AnswerRecord, Trace)` is used by both the runner and the UI.
+- **One core, two front-ends:** `agent.solve(task) -> (AnswerRecord, Trace)` is used by both the runner and the UI. (2026-12-11: optional keyword `on_step`, an async callback the UI uses to stream each `TraceStep` live. The runner doesn't pass it and nothing else changes.)
 - **Citations from metadata only:** the LLM picks `[S#]` labels and the app maps them to `citation_text`/`article`/`passage_id`. Hallucinated article numbers become impossible.
 - **Local retrieval, hosted or local generation:** retrieval quality doesn't change when the jury swaps the model.
 
