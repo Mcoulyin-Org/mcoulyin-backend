@@ -211,3 +211,8 @@ def test_false_headings_and_toc_lines_rejected_and_hyphens_rejoined() -> None:
         lc.Text([Line(3, "Décret exécutif n° 21-205")], "decret_executif", "21-205", None, [], "")
     ]
     assert lc.sommaire_match(som, texts) == (1, 1)
+
+
+def test_clean_repairs_french_amounts_only():
+    assert lc.clean("(641 .711 .000 DA)", "fr") == "(641.711.000 DA)"
+    assert lc.clean("(641 .711 .000 DA)", "ar") == "(641 .711 .000 DA)"  # Arabic tables differ

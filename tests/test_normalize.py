@@ -4,6 +4,7 @@ import pytest
 
 from workbench.text.normalize import (
     fold_for_search,
+    join_number_spaces,
     normalize_text,
     rejoin_hyphens,
     strip_repeated_lines,
@@ -214,3 +215,68 @@ def test_drop_link_targets(raw, expected):
     from workbench.text.normalize import drop_link_targets
 
     assert drop_link_targets(raw) == expected
+
+
+# Lines from the 2020-2026 French gazette (public), where the layout left gaps inside amounts.
+@pytest.mark.parametrize(
+    ("printed", "repaired"),
+    [
+        ("(641 .711 .000 DA) en autorisations", "(641.711.000 DA) en autorisations"),
+        (
+            "une amende de cent mille dinars (100. 000 DA)",
+            "une amende de cent mille dinars (100.000 DA)",
+        ),
+        ("(21.005.071. 962 DA)", "(21.005.071.962 DA)"),
+        ("(9.316. 000.000 DA)", "(9.316.000.000 DA)"),
+        (
+            "Total du titre III.............. 1 .065.45 1 .000",
+            "Total du titre III.............. 1.065.451.000",
+        ),
+        (
+            "Total de la sous-section I......... 18 1 .529.000",
+            "Total de la sous-section I......... 181.529.000",
+        ),
+        (
+            "Créanciers.............. 1 .040.093 .380.015 ,84",
+            "Créanciers.............. 1.040.093.380.015,84",
+        ),
+        ("largeur du trottoir : 2x1 ,50 ml", "largeur du trottoir : 2x1,50 ml"),
+        ("1.162. 045.000 582.845.000", "1.162.045.000 582.845.000"),
+    ],
+)
+def test_join_number_spaces_repairs_amounts(printed, repaired):
+    assert join_number_spaces(printed) == repaired
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "les articles 5, 6 et 7",  # list commas
+        "75 102353 163106 536",  # table columns
+        "1.000 2.000 3.000",
+        "en 2020. 150 agents",  # a sentence ending with a year
+        "151 000.000. 410.000.000",  # an amount ending a sentence, then another
+        "le 12.05.2021 à 10 heures",
+        "021 23 45 67",
+        "1.1 Objet du marché",
+        "2 000 DA",
+        "Management des services publics 1,5 18",
+        "1 .000.00",  # a cut cell: no whole number to make
+        "8.8 ٠2 م.ج",  # Arabic-Indic digits are left alone
+        "Total ........ 1.000 2.000",
+    ],
+)
+def test_join_number_spaces_leaves_other_numbers(text):
+    assert join_number_spaces(text) == text
+
+
+def test_join_number_spaces_keeps_a_complete_number_apart_from_the_next():
+    assert join_number_spaces("1 ,000 1000 1000") == "1,000 1000 1000"
+    assert join_number_spaces("services publics 1 ,5 18") == "services publics 1,5 18"
+
+
+def test_join_number_spaces_stays_within_a_line():
+    assert join_number_spaces("(641 .711\n.000 DA)") == "(641.711\n.000 DA)"
+    assert join_number_spaces("(641 .711 .000 DA)") == join_number_spaces(
+        join_number_spaces("(641 .711 .000 DA)")
+    )
