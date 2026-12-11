@@ -3,4 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+# Outside Docker, find the models in the repo (the image sets both itself). Without
+# TESSDATA_PREFIX every document task is refused: its default is the image's /app path.
+export MODELS_DIR="${MODELS_DIR:-$ROOT/models}"
+export TESSDATA_PREFIX="${TESSDATA_PREFIX:-$MODELS_DIR/tessdata}"
 exec uv run python -m workbench.runner "$@"
