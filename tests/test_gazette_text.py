@@ -180,3 +180,48 @@ def test_header_cut_when_body_starts_below_header_zone() -> None:
     head, rest = gl._split_header(header + body, 842.0)
     assert {u.id for u in head} == {u.id for u in header}
     assert {u.id for u in rest} == {u.id for u in body}
+
+
+def _decree_over_table(table_left: float = 60.0) -> list[Unit]:
+    """Ten rows of two columns, then 12 pt lower (< BAND_GAP) a table whose rows span the page."""
+    units: list[Unit] = []
+    uid = 0
+    for row in range(10):
+        y = 700 - row * 14
+        units += _ltr(f"gauche{row}", 60, y, start=uid)
+        units += _ltr(f"droite{row}", 320, y, start=uid + 20)
+        uid += 40
+    for row in range(6):  # top of the first row is 12 pt under the last column row
+        y = 555 - row * 14
+        units += _ltr(f"ligne{row}" + "." * 110, table_left, y, start=uid)
+        uid += 200
+    return units
+
+
+def test_columns_above_a_close_annex_table_keep_their_gutter() -> None:
+    units = _decree_over_table()
+    assert gl._gutter(units, 595.0) is None  # the table rows cross the gutter
+    assert len(gl._split_zone(units, 595.0)) == 2
+    text = gl._layout(units, set(), False, 595.0, 842.0, header=False)
+    # The left column is read to its end before the right one, then the table.
+    assert text.index("gauche9") < text.index("droite0") < text.index("ligne0")
+
+
+def test_table_header_with_a_gap_off_centre_is_not_split() -> None:
+    # A budget table's header and first rows: short labels, a heading across the centre on two
+    # rows only, amounts at x 400. The widest empty band (x 331-399) is the amounts column, not
+    # a gutter across the centre. Dot-leader rows across the page follow, 12 pt lower.
+    units: list[Unit] = []
+    uid = 0
+    for row in range(8):
+        y = 700 - row * 14
+        units += _ltr("Libelles", 60, y, start=uid)  # x 60-92
+        if row < 2:
+            units += _ltr("SERVICESCENTRAUX" + "X" * 9, 230, y, start=uid + 50)  # x 230-330
+        units += _ltr("CREDITS", 400, y, start=uid + 100)
+        uid += 200
+    for row in range(6):
+        units += _ltr("chapitre" + "." * 110, 60, 589 - 12 - row * 14, start=uid)
+        uid += 200
+    assert gl._gutter(units, 595.0) is None
+    assert gl._split_zone(units, 595.0) == [units]
