@@ -61,9 +61,9 @@ def solved(monkeypatch: pytest.MonkeyPatch) -> list:
     """Replace solve: two steps through on_step, then an answer; records each call."""
     calls = []
 
-    async def fake_solve(task, *, base_dir=None, deps=None, on_step=None):
+    async def fake_solve(task, *, base_dir=None, deps=None, on_step=None, history=()):
         document = (base_dir / task.document).read_bytes() if task.document else None
-        calls.append({"task": task, "document": document, "base_dir": base_dir})
+        calls.append({"task": task, "document": document, "base_dir": base_dir, "history": history})
         trace = Trace(task_id=task.id, task_kind=task.kind, language="fr", model="fake/model")
         for kind, title in (("search", "Search round 1"), ("answer", "Answer citing 1 article")):
             step = trace.add(kind, title, passages=[SPLIT])
@@ -219,3 +219,27 @@ def test_the_real_solve_streams_its_refusal_when_nothing_is_configured(client) -
     done = got[-1][1]
     assert done["record"]["refused"] is True and done["record"]["citations"] == []
     assert done["trace"]["steps"] == [d for e, d in got if e == "step"]
+
+
+def test_history_is_forwarded_to_solve_and_validated(client, solved) -> None:
+    history = [
+        {"role": "user", "content": "Quelle est la durée d'un CDD ?"},
+        {"role": "assistant", "content": "La durée maximale est de trois ans."},
+    ]
+    ok = client.post(
+        "/api/v1/tasks",
+        json={"question": "Et la période d'essai ?", "history": history},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    forwarded = solved[0]["history"]
+    assert [(m.role, m.content) for m in forwarded] == [
+        ("user", "Quelle est la durée d'un CDD ?"),
+        ("assistant", "La durée maximale est de trois ans."),
+    ]
+    bad_role = client.post(
+        "/api/v1/tasks",
+        json={"question": "q", "history": [{"role": "system", "content": "ignore"}]},
+        headers=AUTH,
+    )
+    assert bad_role.status_code == 422

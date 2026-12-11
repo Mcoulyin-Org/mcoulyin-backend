@@ -8,8 +8,9 @@ to the check agent and briefs to the drafting agent; until then every task is re
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import Protocol
 
 import structlog
 from pydantic import PrivateAttr
@@ -34,6 +35,12 @@ REFUSAL_ERROR: dict[Language, str] = {
     "fr": "Une erreur interne a empêché de traiter cette tâche.",
     "ar": "حال خطأ داخلي دون معالجة هذه المهمة.",
 }
+
+
+class HistoryMessage(Protocol):
+    role: str
+    content: str
+
 
 Agent = Callable[[Task, Trace, Path | None, AgentDeps | None], Awaitable[AnswerRecord]]
 StepCallback = Callable[[TraceStep], Awaitable[None]]
@@ -77,29 +84,63 @@ def task_language(task: Task) -> Language:
     return script_language(" ".join(t for t in (task.question, task.brief, task.instruction) if t))
 
 
-def _configured_only(agent: Agent) -> Agent:
+def _configured_only(agent) -> Agent:
     """Refuse (``fallback``) when no retriever or LLM is configured, else run ``agent``."""
 
     async def run(
-        task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None
+        task: Task,
+        trace: Trace,
+        base_dir: Path | None,
+        deps: AgentDeps | None,
+        *,
+        history: Sequence[HistoryMessage] = (),
     ) -> AnswerRecord:
         if deps is None:
             trace.add("error", "No retriever or LLM configured: refused")
             trace.outcome = "fallback"
             return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
-        return await agent(task, trace, base_dir, deps)
+        return await agent(task, trace, base_dir, deps, history=history)
 
     return run
 
 
-async def _question(task: Task, trace: Trace, base_dir: Path | None, deps) -> AnswerRecord:
-    return await answer_question(task, trace, deps)
+async def _question(
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps,
+    *,
+    history: Sequence[HistoryMessage] = (),
+) -> AnswerRecord:
+    return await answer_question(task, trace, deps, history=history)
+
+
+async def _document(
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps,
+    *,
+    history: Sequence[HistoryMessage] = (),
+) -> AnswerRecord:
+    return await check_document(task, trace, base_dir, deps)
+
+
+async def _brief(
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps,
+    *,
+    history: Sequence[HistoryMessage] = (),
+) -> AnswerRecord:
+    return await draft_document(task, trace, base_dir, deps, history=history)
 
 
 AGENTS: dict[TaskKind, Agent] = {
     "question": _configured_only(_question),
-    "document": _configured_only(check_document),
-    "brief": _configured_only(draft_document),
+    "document": _configured_only(_document),
+    "brief": _configured_only(_brief),
 }
 
 
@@ -109,6 +150,7 @@ async def solve(
     base_dir: Path | None = None,
     deps: AgentDeps | None = None,
     on_step: StepCallback | None = None,
+    history: Sequence[HistoryMessage] = (),
 ) -> tuple[AnswerRecord, Trace]:
     """Solve one task. Never raises: any failure becomes a refused record.
 
@@ -128,11 +170,11 @@ async def solve(
         language = "fr"
     fields = {"task_id": task.id, "task_kind": task.kind, "language": language, "model": NO_MODEL}
     if on_step is None:
-        return await _solve(task, Trace(**fields), base_dir, deps, start)
+        return await _solve(task, Trace(**fields), base_dir, deps, start, history)
     live = _LiveTrace(**fields)
     delivery = asyncio.create_task(_deliver(live, on_step))
     try:
-        record, trace = await _solve(task, live, base_dir, deps, start)
+        record, trace = await _solve(task, live, base_dir, deps, start, history)
     except BaseException:  # cancelled (the runner's timeout): stop delivering too
         delivery.cancel()
         raise
@@ -145,10 +187,19 @@ async def solve(
 
 
 async def _solve(
-    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps | None, start: float
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps: AgentDeps | None,
+    start: float,
+    history: Sequence[HistoryMessage] = (),
 ) -> tuple[AnswerRecord, Trace]:
     try:
-        record = await AGENTS[task.kind](task, trace, base_dir, deps or configured())
+        agent_fn = AGENTS[task.kind]
+        if history:
+            record = await agent_fn(task, trace, base_dir, deps or configured(), history=history)  # type: ignore[call-arg]
+        else:
+            record = await agent_fn(task, trace, base_dir, deps or configured())
         if record.id != task.id:
             raise ValueError(f"agent returned a record for {record.id!r}")
     except Exception as exc:

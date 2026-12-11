@@ -116,6 +116,25 @@ def test_only_drafts_are_verified_in_drafting_mode():
     assert drafting.index("document being drafted") < drafting.index("Reply with one JSON")
 
 
+def test_qa_prompt_includes_fenced_history_only_when_given():
+    from types import SimpleNamespace
+
+    bare, _ = build_qa_prompt("Et la période d'essai ?", "fr", [ART5], today=TODAY)
+    assert "Prior conversation" not in bare
+
+    turns = [
+        SimpleNamespace(role="user", content="Durée du CDD ?"),
+        SimpleNamespace(role="assistant", content="Trois ans [1]."),
+    ]
+    with_hist, _ = build_qa_prompt(
+        "Et la période d'essai ?", "fr", [ART5], history=turns, today=TODAY
+    )
+    assert "Prior conversation" in with_hist
+    assert "User: Durée du CDD ?" in with_hist
+    assert "Assistant: Trois ans." in with_hist
+    assert "[1]" not in with_hist
+
+
 def test_the_classifier_sees_each_clause_opening_not_just_its_title():
     clauses = [
         (

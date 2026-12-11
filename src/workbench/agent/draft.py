@@ -11,7 +11,9 @@ passages do not state.
 
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Protocol
 
 from workbench.agent.budget import Budget, json_object
 from workbench.agent.check import (
@@ -74,21 +76,42 @@ TEXT: dict[Language, dict[str, str]] = {
 }
 
 
+class _HistoryMessage(Protocol):
+    role: str
+    content: str
+
+
 async def draft_document(
-    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps: AgentDeps,
+    *,
+    history: Sequence[_HistoryMessage] = (),
 ) -> AnswerRecord:
     trace.model = deps.model
     try:
-        return await _draft(task, trace, deps)
+        return await _draft(task, trace, deps, history=history)
     except Refuse as stop:
         trace.outcome = stop.outcome  # type: ignore[assignment]
         return AnswerRecord.refusal(task.id, TEXT[trace.language][stop.key])
 
 
-async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
+async def _draft(
+    task: Task,
+    trace: Trace,
+    deps: AgentDeps,
+    *,
+    history: Sequence[_HistoryMessage] = (),
+) -> AnswerRecord:
     language = trace.language
     words = TEXT[language]
-    brief = task.brief or ""
+    prior_briefs = [m.content.strip() for m in history if m.role == "user" and m.content.strip()]
+    brief = (
+        "\n\n".join([*prior_briefs[-3:], task.brief or ""]).strip()
+        if prior_briefs
+        else (task.brief or "")
+    )
     instruction = task.instruction or words["instruction"]
     budget = Budget(trace, MAX_LLM_CALLS)
 
