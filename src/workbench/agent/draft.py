@@ -11,7 +11,6 @@ passages do not state.
 
 import re
 import time
-from collections import Counter
 from pathlib import Path
 
 from workbench.agent.budget import Budget, json_object
@@ -20,7 +19,7 @@ from workbench.agent.check import (
     Requirement,
     check_requirements,
     list_requirements,
-    retrieve_rules,
+    retrieve_with_governing,
 )
 from workbench.agent.deps import AgentDeps
 from workbench.agent.document import split_clauses
@@ -43,7 +42,6 @@ MAX_QUERIES = 6
 # rest of the budget searches the same queries inside that text (dev briefs: 17 -> 22 of 34
 # expected articles retrieved, 2026-12-11). Two texts instead of one: 20.
 FIRST_PASSAGES = 16
-GOVERNING_TOP_N = 3
 
 TEXT: dict[Language, dict[str, str]] = {
     "fr": {
@@ -156,27 +154,12 @@ _PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,80}\]")
 
 
 async def _rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
-    """The brief's own words and the planned queries, then the same queries inside the text
-    most of the citable passages come from: its other articles hold the obligations the
-    general queries missed. The brief, not the instruction, searches: it names the parties'
-    status and the facts ("domicilie son activité à son lieu de résidence"), the instruction
-    only the task ("Rédige ce document…")."""
+    """The brief's own words and the planned queries, then the same queries inside the
+    governing text. The brief, not the instruction, searches: it names the parties' status and
+    the facts ("domicilie son activité à son lieu de résidence"), the instruction only the task
+    ("Rédige ce document…")."""
     cap = get_settings().draft_max_passages
-    passages = await retrieve_rules(deps, queries, trace, limit=min(FIRST_PASSAGES, cap))
-    counts = Counter(p.text_key for p in passages if p.article)
-    if not counts or len(passages) >= cap:
-        return passages
-    governing = counts.most_common(1)[0][0]
-    more = await retrieve_rules(
-        deps,
-        queries,
-        trace,
-        limit=cap - len(passages),
-        within=(governing,),
-        have=passages,
-        top_n=GOVERNING_TOP_N,
-    )
-    return passages + more
+    return await retrieve_with_governing(deps, queries, trace, FIRST_PASSAGES, cap)
 
 
 def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:
