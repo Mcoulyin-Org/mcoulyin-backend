@@ -83,14 +83,19 @@ def passage_text_key_and_article(passage_id: str) -> tuple[str, str] | None:
 # --- A. Retrieval metrics -----------------------------------------------------
 
 
+def dedup_ranked(ranked: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Collapse FR/AR twins and split parts on ``(text_key, article)``, preserving first rank."""
+    return list(dict.fromkeys(ranked))
+
+
 def hit_at_k(ranked: Sequence[tuple[str, str]], relevant: set[tuple[str, str]], k: int) -> float:
-    return float(any(item in relevant for item in ranked[:k]))
+    return float(any(item in relevant for item in dedup_ranked(ranked)[:k]))
 
 
 def recall_at_k(ranked: Sequence[tuple[str, str]], relevant: set[tuple[str, str]], k: int) -> float:
     if not relevant:
         return 0.0
-    return len(set(ranked[:k]) & relevant) / len(relevant)
+    return len(set(dedup_ranked(ranked)[:k]) & relevant) / len(relevant)
 
 
 def precision_at_k(
@@ -98,11 +103,11 @@ def precision_at_k(
 ) -> float:
     if k <= 0:
         return 0.0
-    return sum(1 for item in ranked[:k] if item in relevant) / k
+    return sum(1 for item in dedup_ranked(ranked)[:k] if item in relevant) / k
 
 
 def mrr_at_k(ranked: Sequence[tuple[str, str]], relevant: set[tuple[str, str]], k: int) -> float:
-    for rank, item in enumerate(ranked[:k], start=1):
+    for rank, item in enumerate(dedup_ranked(ranked)[:k], start=1):
         if item in relevant:
             return 1.0 / rank
     return 0.0
@@ -113,7 +118,7 @@ def ap_at_k(ranked: Sequence[tuple[str, str]], relevant: set[tuple[str, str]], k
         return 0.0
     hits = 0
     total = 0.0
-    for rank, item in enumerate(ranked[:k], start=1):
+    for rank, item in enumerate(dedup_ranked(ranked)[:k], start=1):
         if item in relevant:
             hits += 1
             total += hits / rank
@@ -126,7 +131,7 @@ def ndcg_at_k(
     def _dcg(scores: Sequence[int]) -> float:
         return sum((2**rel - 1) / math.log2(i + 1) for i, rel in enumerate(scores, start=1))
 
-    actual = [grades.get(item, 0) for item in ranked[:k]]
+    actual = [grades.get(item, 0) for item in dedup_ranked(ranked)[:k]]
     ideal = sorted(grades.values(), reverse=True)[:k]
     idcg = _dcg(ideal)
     return _dcg(actual) / idcg if idcg > 0 else 0.0
