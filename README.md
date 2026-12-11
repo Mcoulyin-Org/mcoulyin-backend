@@ -20,7 +20,8 @@ uv run python scripts/validate_answers.py answers.json
 checks the file against the brief's format before it is sent.
 
 It needs the built collection (`make corpus`, see below) and an LLM set in `.env`
-(`cp .env.example .env`). Without a key, Q&A answers from the passages only and document tasks are refused.
+(`cp .env.example .env`). Without an LLM, every task is refused as "service unavailable" and the
+file stays valid.
 
 ### Switching the model (AI gateway)
 
@@ -94,8 +95,11 @@ leaves it unchanged.
   answer is preferred to a false refusal.
 - *Document check:* read (OCR if needed) → classify → plan the applicable rules → check each clause
   (satisfied / contradicted / missing) → propose a grounded fix → drop findings the article does not support.
-- *Draft:* extract the brief's parameters → retrieve the obligations → write section by section →
-  self-check with the document-check loop. Missing parties, amounts and dates stay as placeholders.
+- *Draft:* extract the brief's parameters and pick a document template (its usual sections and
+  search topics) → retrieve the obligations: the search reads the brief's own text, the planned
+  queries and the template's topics, then searches again inside the text the brief falls under →
+  write the whole draft in one call → self-check it with the document-check loop and revise once
+  if the check finds problems. Missing parties, amounts and dates stay as placeholders.
 
 **Citations come from metadata, never from the model.** The model only picks `[S#]` labels. The code
 writes `citation_text`, `article` and `passage_id` from the passage. An article number the model
@@ -116,8 +120,18 @@ Hybrid search plus reranking lifts Hit@5 from 0.68 to 0.94. Normalizing Arabic d
 of the French/Arabic gap (Hit@5 gap 0.07 → 0.04). The amendment and cross-lingual slices reach
 Hit@5 1.0. Median search takes 100 ms and the rerank 578 ms on CPU.
 
-End-to-end answer, check and draft scores (answers, citations, refusals, document findings, draft
-usability) are added from the dev and test runs before the submission.
+End to end on the dev split (full collection, `google/gemma-4-31B`, scored by
+`eval.legal.score`):
+
+| Flow | Result |
+|---|---|
+| Questions (41 answerable / 49) | Gold passage FR 1.00 / AR 0.952, citation exact match 0.976, refusal recall 1.00, false refusals 0.024 |
+| 24 new dev questions (#84) | Gold passage 18/19, citation exact match 17/19, refusals 5/5 |
+| Document check (8 fictional documents, 29 planted defects) | 23/29 found with the expected article, 26/29 counting a valid amending or implementing text |
+| Drafts (6 dev briefs, 34 expected obligations) | 14/34 → 19/34 expected articles cited after the brief-text search (#90) and the templates (#87) |
+
+False refusals fell from 0.122 to 0.024 between the first full-collection run and the current one.
+Test-split numbers are added after P3's planned run.
 
 **Known limit.** Codes enacted before 2020 are out of the collection. Only their 2020+ amendments are
 in. We answer from the amending text when it states the rule, and refuse otherwise.
