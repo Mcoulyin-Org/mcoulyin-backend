@@ -58,6 +58,15 @@ def test_a_preamble_is_a_passage_but_not_a_citation():
     assert out.passages == [PRE.passage_id]
 
 
+def test_a_preamble_cited_with_an_article_of_its_text_does_not_repeat_the_text():
+    out = render_legal("Six mois [S1, S2].", [ART5, PRE], "fr")
+    assert out.answer == "Six mois (Loi n° 25-9001, art. 5)."
+    assert out.citations == [Citation(text="Loi n° 25-9001", article="5")]
+    assert out.passages == [ART5.passage_id, PRE.passage_id]  # still shown as a source
+    other = render_legal("Six mois [S1, S2].", [DEX3, PRE], "fr")
+    assert other.answer == "Six mois (Décret exécutif n° 25-9002, art. 3 ; Loi n° 25-9001)."
+
+
 def test_labels_outside_the_list_are_dropped_and_counted():
     out = render_legal("Vrai [S1], inventé [S7] et [doc-1].", [ART5], "fr")
     assert out.answer == "Vrai (Loi n° 25-9001, art. 5), inventé et."
