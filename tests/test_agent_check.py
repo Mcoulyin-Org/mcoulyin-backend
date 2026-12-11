@@ -222,12 +222,24 @@ def test_one_clause_flagged_twice_under_one_text_is_one_finding_citing_both_arti
     ]
     kept = _merge_repeats(findings, passages)
     assert [(f.requirement.id, f.status, f.issue) for f in kept] == [
-        (1, "contradicted", "a"),
+        (1, "contradicted", "a c e"),  # the three rules of one text on one clause
         (4, "contradicted", "g"),  # another text: another finding
         (1, "missing", "i"),
         (2, "missing", "k"),  # a missing mention has no clause to repeat
     ]
     assert kept[0].requirement.labels == (1, 2)  # cites both articles of the text
+    assert kept[0].issue == "a c e" and kept[0].fix == "b d f"  # no rule's issue is lost
+
+
+def test_a_repeated_issue_is_not_written_twice():
+    clause = Clause("C11", "Litiges", "droit français, arbitrage à Genève", 1)
+    law = Requirement(1, "Le droit algérien s'applique.", (4,))
+    amicable = Requirement(2, "Un règlement amiable est prévu d'abord.", (4,))
+    same = Finding(law, "contradicted", clause, "droit français", "Droit étranger.", "Droit DZ.")
+    again = Finding(amicable, "contradicted", clause, "droit français", "Droit étranger.", "")
+    passages = [SimpleNamespace(text_key="loi-23-12")] * 4
+    (kept,) = _merge_repeats([same, again], passages)
+    assert kept.issue == "Droit étranger." and kept.fix == "Droit DZ."
 
 
 async def test_a_party_duty_judged_missing_is_not_a_finding(retriever):

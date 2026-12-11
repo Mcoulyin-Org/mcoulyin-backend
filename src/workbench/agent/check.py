@@ -517,7 +517,9 @@ def _finding(
 def _merge_repeats(findings: list[Finding], passages: list[Passage]) -> list[Finding]:
     """One finding per clause and text: a rule the checklist split in two (a tax number, then
     the tax returns) flags the same words of one clause twice, under one or two articles of the
-    same text. The first finding is kept and cites the articles of both."""
+    same text. The first finding is kept and cites the articles of both. Its issue and fix gain
+    the second's when they say something else: one article can set two rules for one clause
+    (Algerian law, and an amicable settlement first), and the second must not vanish."""
     kept: list[Finding] = []
     for finding in findings:
         twin = next((k for k in kept if _repeats(k, finding, passages)), None)
@@ -525,9 +527,24 @@ def _merge_repeats(findings: list[Finding], passages: list[Passage]) -> list[Fin
             kept.append(finding)
             continue
         labels = tuple(dict.fromkeys(twin.requirement.labels + finding.requirement.labels))
-        merged = replace(twin, requirement=replace(twin.requirement, labels=labels))
+        merged = replace(
+            twin,
+            requirement=replace(twin.requirement, labels=labels),
+            issue=_joined(twin.issue, finding.issue),
+            fix=_joined(twin.fix, finding.fix),
+        )
         kept[kept.index(twin)] = merged
     return kept
+
+
+def _joined(first: str, second: str) -> str:
+    """``first``, then ``second`` unless one already says the other."""
+    a, b = " ".join(first.split()), " ".join(second.split())
+    if not b or b in a:
+        return first
+    if not a or a in b:
+        return second
+    return f"{first.rstrip()} {second.strip()}"
 
 
 def _repeats(first: Finding, other: Finding, passages: list[Passage]) -> bool:
