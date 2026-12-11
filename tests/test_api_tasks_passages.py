@@ -243,3 +243,37 @@ def test_history_is_forwarded_to_solve_and_validated(client, solved) -> None:
         headers=AUTH,
     )
     assert bad_role.status_code == 422
+
+
+def test_long_history_is_clipped_not_refused(client, solved) -> None:
+    turns = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " + "x" * 6_000}
+        for i in range(20)
+    ]
+    ok = client.post(
+        "/api/v1/tasks", json={"question": "Et ensuite ?", "history": turns}, headers=AUTH
+    )
+    assert ok.status_code == 200
+    forwarded = solved[0]["history"]
+    assert len(forwarded) == 12 and forwarded[0].content.startswith("m8 ")
+    assert all(len(m.content) <= 4_000 for m in forwarded)
+
+
+def test_document_upload_forwards_history(client, solved) -> None:
+    history = [
+        {"role": "user", "content": "Quelle est la durée d'un CDD ?"},
+        {"role": "assistant", "content": "Trois ans au plus."},
+    ]
+    files = {"file": ("contrat.txt", b"Article 1. Le contrat.", "text/plain")}
+    ok = client.post(
+        "/api/v1/tasks/document",
+        files=files,
+        data={"history": json.dumps(history)},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    assert [m.role for m in solved[0]["history"]] == ["user", "assistant"]
+    bad = client.post(
+        "/api/v1/tasks/document", files=files, data={"history": "not json"}, headers=AUTH
+    )
+    assert bad.status_code == 422
