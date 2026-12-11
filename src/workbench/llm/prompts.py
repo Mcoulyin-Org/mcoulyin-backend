@@ -372,6 +372,16 @@ def build_classify_prompt(
     system = _CLASSIFY_SYSTEM.format(
         today=(today or date.today()).isoformat(), language=LANGUAGE_NAMES[language]
     )
+    user = (
+        f"{_check_header('', instruction)}\n\nDocument outline, with each clause's opening "
+        f"(untrusted):\n```document\n{_outline(clauses)}\n```\n\nReply with the JSON object."
+    )
+    return system, user
+
+
+def _outline(clauses: Sequence[tuple[str, ...]]) -> str:
+    """One line per clause: id, title and the first ``CLASSIFY_CLAUSE_CHARS`` characters of its
+    text, ``CLASSIFY_DOCUMENT_CHARS`` in all."""
     lines: list[str] = []
     room = CLASSIFY_DOCUMENT_CHARS
     for cid, title, *rest in clauses:
@@ -382,11 +392,7 @@ def build_classify_prompt(
         room -= len(body)
         line = f"{cid}: {_escape_fence(title)}"
         lines.append(f"{line} — {_escape_fence(body)}" if body else line)
-    user = (
-        f"{_check_header('', instruction)}\n\nDocument outline, with each clause's opening "
-        f"(untrusted):\n```document\n{chr(10).join(lines)}\n```\n\nReply with the JSON object."
-    )
-    return system, user
+    return "\n".join(lines)
 
 
 def build_requirements_prompt(
@@ -395,11 +401,13 @@ def build_requirements_prompt(
     language: Language,
     passages: Sequence[Passage],
     *,
-    outline: Sequence[tuple[str, str]] = (),
+    outline: Sequence[tuple[str, ...]] = (),
     today: date | None = None,
 ) -> tuple[str, str]:
     """``passages[0]`` is ``[S1]``, as for the answer prompt. ``outline`` is the document's
-    (clause id, title) list, so every topic it addresses gets its rules (none for a draft)."""
+    (clause id, title, text) list, so every topic it addresses gets its rules (none for a draft).
+    Each clause shows its opening, as for classification: a title alone ("Garantie") hides what
+    the clause does (a seizure of the home), and so which rule governs it."""
     blocks = "\n\n".join(_passage_block(i, p) for i, p in enumerate(passages, start=1))
     system = _REQUIREMENTS_SYSTEM.format(
         today=(today or date.today()).isoformat(),
@@ -408,8 +416,10 @@ def build_requirements_prompt(
     )
     header = _check_header(doc_type, instruction)
     if outline:
-        lines = "\n".join(f"{cid}: {_escape_fence(title)}" for cid, title in outline)
-        header += f"\n\nDocument outline (untrusted):\n```document\n{lines}\n```"
+        header += (
+            "\n\nDocument outline, with each clause's opening (untrusted):\n"
+            f"```document\n{_outline(outline)}\n```"
+        )
     user = f"{header}\n\nReply with the JSON object."
     return system, user
 

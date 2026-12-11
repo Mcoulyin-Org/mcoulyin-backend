@@ -143,7 +143,7 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
     findings = await check_requirements(
         deps, budget, instruction, doc_type, language, requirements, clauses, trace
     )
-    findings = await _verify(deps, budget, findings, passages, trace)
+    findings = _merge_repeats(await _verify(deps, budget, findings, passages, trace))
 
     flagged = [f for f in findings if f.status != "satisfied"]
     satisfied = [f for f in findings if f.status == "satisfied"]
@@ -367,7 +367,7 @@ async def list_requirements(
     clauses: list[Clause] | None = None,
 ) -> list[Requirement]:
     started = time.perf_counter()
-    outline = [(c.id, c.title) for c in clauses or []]
+    outline = [(c.id, c.title, c.text) for c in clauses or []]
     system, user = build_requirements_prompt(
         instruction, doc_type, language, passages, outline=outline
     )
@@ -502,6 +502,21 @@ def _finding(
     issue = _text(item.get("issue")) if status != "satisfied" else ""
     fix = _text(item.get("fix"), 2000) if status != "satisfied" else ""
     return Finding(requirement, status, clause, quote, issue, fix)
+
+
+def _merge_repeats(findings: list[Finding]) -> list[Finding]:
+    """One finding per clause and article: a rule the checklist split in two (a tax number, then
+    the tax returns, both from one article) flags the same clause twice with one citation."""
+    seen: set[tuple[str, Status, tuple[int, ...]]] = set()
+    kept: list[Finding] = []
+    for finding in findings:
+        if finding.clause is not None and finding.status != "satisfied":
+            key = (finding.clause.id, finding.status, finding.requirement.labels)
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(finding)
+    return kept
 
 
 async def _verify(
