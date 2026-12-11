@@ -81,7 +81,8 @@ paid price for a ~30B open model (well under $1 per million tokens), the run wou
 2026-11-30 (≤ 4 concurrent requests, resumable). Each PDF is parsed (text layer, Tesseract OCR as
 fallback) and the Arabic is normalized (NFKC, bidi marks and tatweel removed, ASCII digits in
 metadata). A legal chunker splits each issue into texts, then articles, then parts, and cross-checks
-the issue's summary (sommaire). The full build has 1,236 issues and 179,922 passages. Each passage
+the issue's summary (sommaire). The full build used for the numbers below had 1,236 issues and 179,922 passages
+(the `h4-full-lexical` row of [eval/results/legal/README.md](eval/results/legal/README.md)). Each passage
 keeps its text type and number, article, issue, page and joradp.dz URL. Passage IDs look like
 `f2020001.dex-19-379.art5.0`.
 
@@ -112,9 +113,9 @@ history in [eval/results/legal/README.md](eval/results/legal/README.md).
 
 | Run (full collection) | Hit@5 | FR / AR | Recall@8 | MRR@10 |
 |---|---|---|---|---|
-| BM25 only | 0.68 | 0.67 / 0.69 | 0.74 | 0.42 |
-| Hybrid bge-m3 + BM25 → rerank | 0.92 | 0.96 / 0.88 | 0.96 | 0.79 |
-| + ASCII digits in Arabic text | 0.94 | 0.96 / 0.92 | 0.98 | 0.79 |
+| BM25 only | 0.68 | 0.667 / 0.692 | 0.74 | 0.42 |
+| Hybrid bge-m3 + BM25 → rerank | 0.92 | 0.958 / 0.885 | 0.96 | 0.79 |
+| + ASCII digits in Arabic text | 0.94 | 0.958 / 0.923 | 0.98 | 0.79 |
 
 Hybrid search plus reranking lifts Hit@5 from 0.68 to 0.94. Normalizing Arabic digits closes most
 of the French/Arabic gap (Hit@5 gap 0.07 → 0.04). The amendment and cross-lingual slices reach
