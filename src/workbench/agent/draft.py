@@ -109,8 +109,23 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     if not rendered.citations:
         raise Refuse("no_rules")
     answer = rendered.answer
+    document, notes = split_notes(answer, NOTES_HEADING[language])
     if missing:
         answer += f"\n\n---\n\n**{words['assumptions']}**\n" + "\n".join(f"- {m}" for m in missing)
+    trace.add(
+        "answer",
+        f"Draft ready: {len(rendered.citations)} article(s) cited, {len(notes)} note(s), "
+        f"{len(missing)} fact(s) to complete",
+        detail={
+            "doc_type": doc_type,
+            "document": document,
+            "notes": [n.lstrip("-*• ").strip() for n in notes],
+            "missing": missing,
+            "placeholders": list(dict.fromkeys(_PLACEHOLDER.findall(document))),
+            "citations": [c.model_dump() for c in rendered.citations],
+        },
+        passages=rendered.passages,
+    )
     trace.outcome = "answered"
     return AnswerRecord(
         id=task.id,
@@ -122,6 +137,7 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
 
 
 _LABEL = re.compile(r"\[S\d+")
+_PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,80}\]")
 
 
 def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:

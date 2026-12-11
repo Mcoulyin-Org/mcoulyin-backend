@@ -111,8 +111,19 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
         ARRETE.passage_id,
     ]
     kinds = [s.kind for s in trace.steps]
-    assert kinds == ["plan", "search", "plan", "draft", "check", "draft", "verify"]
+    assert kinds == ["plan", "search", "plan", "draft", "check", "draft", "verify", "answer"]
     assert trace.llm_calls == 6 and trace.outcome == "answered"
+
+    ready = trace.steps[-1].detail  # what the UI shows, in parts
+    assert (
+        ready["document"].startswith("# Contrat de travail")
+        and "Informations" not in (ready["document"])
+    )
+    assert ready["missing"] == ["nom de l'employeur", "date de début", "salaire"]
+    assert ready["placeholders"] == ["[NOM DE L'EMPLOYEUR]", "[NOM DU SALARIÉ]"]
+    assert ready["notes"] == []
+    assert ready["citations"] == [c.model_dump() for c in record.citations]
+    assert trace.steps[-1].passages == record.passages
 
 
 async def test_a_clean_self_check_needs_no_revision(retriever):
@@ -127,14 +138,14 @@ async def test_the_verifier_drops_an_obligation_its_passage_does_not_state(retri
     record, trace = await solve(BRIEF, deps=deps(retriever, llm))
     assert "période d'essai" not in record.answer
     assert Citation(text="Loi n° 25-9001", article="12 bis") not in record.citations
-    assert trace.steps[-1].detail["dropped"]
+    assert next(s for s in trace.steps if s.kind == "verify").detail["dropped"]
 
 
 async def test_a_revision_that_loses_its_labels_is_not_used(retriever):
     llm = ScriptedLLM(PLAN, requirements, first_draft, SELF_CHECK, "Texte sans étiquette.")
     record, trace = await solve(BRIEF, deps=deps(retriever, llm, verify=False))
     assert "Texte sans étiquette" not in record.answer
-    assert "first draft kept" in trace.steps[-1].title
+    assert "first draft kept" in trace.steps[-2].title
 
 
 async def test_a_failed_draft_call_is_a_fallback_refusal(retriever):
@@ -174,7 +185,7 @@ def draft_with_note(system):
 
 async def test_a_brief_request_the_law_forbids_is_flagged_outside_the_self_check(retriever):
     llm = ScriptedLLM(PLAN, requirements, draft_with_note, CLEAN, verdict(True, True, True, True))
-    record, _ = await solve(BRIEF, deps=deps(retriever, llm))
+    record, trace = await solve(BRIEF, deps=deps(retriever, llm))
     self_check_prompt = llm.prompts[3][1]
     verify_prompt = llm.prompts[4]
     assert "douze (12)" not in self_check_prompt  # the note is not a clause to check
@@ -186,6 +197,12 @@ async def test_a_brief_request_the_law_forbids_is_flagged_outside_the_self_check
         "La période d'essai ne peut excéder six (6) mois (Loi n° 25-9001, art. 12 bis)."
     ) in record.answer
     assert record.answer.index("Points d'attention") < record.answer.index("Informations")
+    ready = trace.steps[-1].detail
+    assert ready["notes"] == [
+        "Le brief demande une période d'essai de douze (12) mois. La période d'essai ne peut "
+        "excéder six (6) mois (Loi n° 25-9001, art. 12 bis)."
+    ]
+    assert "Points d'attention" not in ready["document"]
 
 
 async def test_a_notes_heading_without_notes_is_not_left_behind(retriever):

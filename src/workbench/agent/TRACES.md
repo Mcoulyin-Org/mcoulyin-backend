@@ -1,0 +1,127 @@
+# Agent traces: what the UI can rely on
+
+`agent.solve(task) -> (AnswerRecord, Trace)` is the only entry point (PRD §4). This note says
+what is in the `Trace`, so the UI can show each step and the result without reading the agents.
+The models are in `src/workbench/legal/models.py` (frozen). Everything below is in the `detail`
+dicts, which are not frozen: P2 keeps this note in step with the code, and the tests in
+`tests/test_agent_{qa,check,draft}.py` pin the shapes.
+
+## Where to read what
+
+| You want | Read |
+|---|---|
+| The answer text, its citations and passage IDs | `AnswerRecord.answer`, `.citations`, `.passages`, as in `answers.json` |
+| Refused or not, and why | `AnswerRecord.refused` + `.answer` (the reason, in the task's language) and `Trace.outcome` |
+| The steps panel | `Trace.steps`, in order: show `title`, open `detail` on click |
+| A structured result (findings table, draft parts) | The **last step, kind `answer`**, of a check or draft task |
+| Cost and time | `Trace.llm_calls`, `.prompt_tokens`, `.completion_tokens`, `.duration_ms`, and per step |
+
+- `Trace.language` is the language the answer is written in (`"fr"` / `"ar"`): set `dir="rtl"`
+  for `"ar"`.
+- `step.passages` lists the passage IDs a step used or produced. A passage ID opens the passage
+  panel (PRD §4.3).
+- `title` is plain English for the developer view. User-facing text (answers, reasons, findings,
+  drafts) is always in the task's language.
+- Steps are appended in the order they ran. `solve` returns the trace when the task is done. To
+  stream steps live, ask P2 for a callback: don't poll the object.
+
+## Outcomes
+
+| `Trace.outcome` | Meaning | `AnswerRecord` |
+|---|---|---|
+| `answered` | An answer, report or draft with at least one citation | `refused: false` |
+| `refused` | Nothing in the collection supports an answer (FR-5) | `refused: true`, `citations: []`, `answer` = reason |
+| `fallback` | The LLM was unavailable or not configured | `refused: true`, `answer` = "service unavailable" reason |
+| `error` | The agent raised (a bug): the last step is `error` with `detail.error` | `refused: true`, `answer` = generic reason |
+
+A missing or unreadable document (check tasks) is `refused`, and its last step is
+`error`: "Document not found: …" or "Document unreadable: …".
+
+## Step kinds
+
+`plan`, `search`, `read`, `check`, `draft`, `verify`, `answer`, `error`. A `detail.error` that
+is not `null` means that step's LLM call failed or its reply was unusable, and the agent carried on
+without it (the title says "(failed: …)" or "skipped").
+
+## Q&A (`kind: "question"`)
+
+Typical steps: `plan` → `search` → `answer` → `verify`, and again from `search` if a round finds
+nothing (at most 3 rounds).
+
+| Step | `detail` |
+|---|---|
+| `plan` "Rewrite the question for search" | `query`, `translations` (`{"ar": "…"}`), `error` |
+| `search` "Search round N[ in dex-19-379 and its amendments][, art. 16 fetched]: …" | `query`, `arms` (`[{text, language}]`), `filter` (text keys), `pinned` (passage IDs of named articles), `hits` (`[{id, score}]`) |
+| `answer` "Answer citing N article(s)" / "Answer: not found in these passages" | `not_found`, `invalid_labels`, `citations` (`[{text, article}]`), `provider` |
+| `verify` "Verify: dropped N of M claim(s)" / "all M claim(s) supported" / "skipped (…), answer kept" | `checked`, `dropped` (sentences removed), `error`, `citations` (after the drop) |
+
+The final answer and citations are the `AnswerRecord`'s (after the verifier), not the `answer`
+step's.
+
+## Document check (`kind: "document"`)
+
+Steps: `read` → `plan` (classify) → `search` → `plan` (checklist) → `check` (one per batch of
+requirements) → `verify` → **`answer`**.
+
+| Step | `detail` |
+|---|---|
+| `read` "Read d01_cdd.txt: 5 clause(s)[ (cut: too long)]" | `file`, `clauses` (`[{id: "C1", title, page}]`), `cut` |
+| `plan` "Classify: …" | `doc_type`, `domain`, `queries`, `error` |
+| `search` "Search the rules: …" | `queries`, `hits` |
+| `plan` "Checklist: N requirement(s)" | `requirements` (`[{id, text, passages}]`), `error` |
+| `check` "Check N requirement(s): …" | `findings` (`[{requirement, status, clause, quote, issue, fix}]`, before the verifier), `not_judged`, `error` |
+| `verify` "Verify: dropped N of M finding(s)" | `dropped` (rule texts), `dropped_requirements` (ids), `error` |
+| **`answer`** "Report: N issue(s), M requirement(s) met" | `doc_type`, `cut`, `findings`: see below |
+
+`answer.detail.findings` is the table to show: verified and joined, issues first and then the
+requirements met, in the report's order (a real one, from the fictional fixture contract):
+
+```json
+{
+  "requirement": 1,
+  "status": "contradicted",
+  "rule": "La durée maximale du contrat à durée déterminée est portée à trente-six (36) mois.",
+  "issue": "La durée du contrat excède la limite maximale autorisée de trente-six (36) mois.",
+  "fix": "Le présent contrat est conclu pour une durée de trente-six (36) mois.",
+  "clause": {"id": "C3", "title": "Article 2 — Durée", "page": null},
+  "quote": "Le présent contrat est conclu pour une durée de quarante-huit (48) mois.",
+  "citations": [{"text": "Décret exécutif n° 25-9002", "article": "3"}],
+  "passages": ["a2025090.dex-25-9002.art3.0", "f2025090.dex-25-9002.art3.0"]
+}
+```
+
+- `status`: `contradicted` (non-compliant), `missing` (the document lacks it), `satisfied`.
+- `clause` is `null` for a missing clause. `page` is `null` for text documents.
+- `passages` may hold both editions of an article (FR `f…` and AR `a…`): open the one in
+  `Trace.language`.
+- `quote` is an exact substring of the document text (checked by the code), or `""`. Use it to
+  highlight the clause.
+- `issue` and `fix` are `""` when the status is `satisfied`.
+- `fix` may hold placeholders in capitals in square brackets: show them as fields to fill in.
+
+## Drafting (`kind: "brief"`)
+
+Steps: `plan` (brief) → `search` → `plan` (checklist) → `draft` → `check` (self-check) →
+[`draft` (revision)] → `verify` → **`answer`**.
+
+| Step | `detail` |
+|---|---|
+| `plan` "Plan: …" | `doc_type`, `parties`, `facts`, `missing`, `queries`, `error` |
+| `search`, `plan` (checklist), `check` | As for the document check. Here `check` is the draft's self-check |
+| `draft` "Draft: N chars, M passage(s) cited" | `chars`, `labels`, `error` |
+| `draft` "Revise: N problem(s) fixed" / "Revise failed (…): first draft kept" | `problems`, `error` |
+| `verify` "Verify: dropped N of M sourced sentence(s)" | `checked`, `dropped`, `error` |
+| **`answer`** "Draft ready: …" | See below |
+
+`answer.detail` holds the draft in parts, so the UI doesn't have to parse Markdown:
+
+| Key | What |
+|---|---|
+| `document` | The draft itself, Markdown, references rendered (`(Loi n° 25-9001, art. 20)`), without the notes and the list of facts to complete |
+| `notes` | Brief requests the law forbids and how the draft handled them, one sentence pair each with its reference (`[]` when none). Shown in the answer under "Points d'attention" / "تنبيهات" |
+| `missing` | Facts the brief did not give, in the task's language. Shown under "Informations à compléter" / "معلومات يجب استكمالها" |
+| `placeholders` | The placeholders in `document`, once each, in order (`["[NOM DU SALARIÉ]", "[DURÉE ≤ 6 MOIS]"]`): candidate form fields |
+| `citations` | `[{text, article}]`, same as `AnswerRecord.citations` |
+| `doc_type` | The document drafted |
+
+`AnswerRecord.answer` is `document` + the notes + the facts to complete, as one Markdown text.
