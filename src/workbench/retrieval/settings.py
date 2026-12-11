@@ -60,6 +60,10 @@ class RetrievalSettings(BaseSettings):
     # Rerank only the first k fused candidates; None = all RETRIEVE_TOP_K
     # 10: bge on the top 10 kept every gain of the top 20 at gte's speed (2026-10-13)
     rerank_top_k: int | None = Field(default=10, gt=0)
+    # Reranker header starts with the text's full title, not just 'Décret exécutif n° 23-50':
+    # some articles name their subject only in the title. Dev: gold FR 0.95 -> 1.00, citation
+    # EM 0.951 -> 0.976, fixes qa_fr_037 (2026-12-11)
+    rerank_title: bool = Field(default=True, validation_alias="RERANK_TITLE")
 
     # Query and context
     followup_max_words: int = Field(default=8, ge=0)
