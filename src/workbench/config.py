@@ -153,6 +153,11 @@ class Settings(BaseSettings):
     rewrite_cache_size: int = Field(default=512, ge=0)
     retrieve_top_k: int = Field(default=20, gt=0)
     rerank_top_n: int = Field(default=5, gt=0)
+    # Passages a check / a draft brings to the model; the reasons for 32 and 24 are in
+    # agent/check.py and agent/draft.py. A small local model reads fewer better: gemma4:e4b at
+    # 16 / 16 found 0.65 of the dev defects (0.44 at 32) and 0.52 of the obligations (0.40 at 24).
+    check_max_passages: int = Field(default=32, gt=0)
+    draft_max_passages: int = Field(default=24, gt=0)
     gate_threshold: float | None = None
     chat_rate_limit_requests: int = Field(default=20, gt=0)
     chat_rate_limit_window_s: int = Field(default=60, gt=0)

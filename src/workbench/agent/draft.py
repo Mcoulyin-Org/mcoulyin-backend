@@ -26,6 +26,7 @@ from workbench.agent.deps import AgentDeps
 from workbench.agent.document import split_clauses
 from workbench.agent.verify import verify_reply
 from workbench.answer import cited_labels, render_legal, strip_labels
+from workbench.config import get_settings
 from workbench.legal.models import AnswerRecord, Language, Passage, Task, Trace
 from workbench.llm.prompts import (
     NOTES_HEADING,
@@ -36,7 +37,8 @@ from workbench.llm.prompts import (
 
 MAX_LLM_CALLS = 15
 MAX_QUERIES = 6
-MAX_PASSAGES = 24  # the check's 32 cost drafts 3 of 34 expected obligations (2026-12-11)
+# The cap is the DRAFT_MAX_PASSAGES setting (default 24): the check's 32 cost drafts 3 of 34
+# expected obligations (2026-12-11).
 # The first search finds the text the document falls under, but only a few of its articles: the
 # rest of the budget searches the same queries inside that text (dev briefs: 17 -> 22 of 34
 # expected articles retrieved, 2026-12-11). Two texts instead of one: 20.
@@ -159,16 +161,17 @@ async def _rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Pass
     general queries missed. The brief, not the instruction, searches: it names the parties'
     status and the facts ("domicilie son activité à son lieu de résidence"), the instruction
     only the task ("Rédige ce document…")."""
-    passages = await retrieve_rules(deps, queries, trace, limit=FIRST_PASSAGES)
+    cap = get_settings().draft_max_passages
+    passages = await retrieve_rules(deps, queries, trace, limit=min(FIRST_PASSAGES, cap))
     counts = Counter(p.text_key for p in passages if p.article)
-    if not counts:
+    if not counts or len(passages) >= cap:
         return passages
     governing = counts.most_common(1)[0][0]
     more = await retrieve_rules(
         deps,
         queries,
         trace,
-        limit=MAX_PASSAGES - len(passages),
+        limit=cap - len(passages),
         within=(governing,),
         have=passages,
         top_n=GOVERNING_TOP_N,
