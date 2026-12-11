@@ -86,6 +86,24 @@ async def test_a_label_after_the_full_stop_survives_when_the_next_claim_goes():
     assert checked.reply == "24 mois. [S1]"
 
 
+TWO_CLAIMS = "Le CDD dure dix ans. [S1] La période d'essai est de six mois. [S2]"
+
+
+async def test_a_dropped_claims_trailing_label_does_not_move_to_the_next_claim():
+    checked = await verify_reply(TWO_CLAIMS, PASSAGES, OneCall(verdict(False, True)))
+    assert checked.reply == "La période d'essai est de six mois. [S2]"
+
+
+async def test_a_dropped_last_claim_takes_its_trailing_label_with_it():
+    checked = await verify_reply(TWO_CLAIMS, PASSAGES, OneCall(verdict(True, False)))
+    assert checked.reply == "Le CDD dure dix ans. [S1]"
+
+
+async def test_no_label_is_left_when_every_claim_is_dropped():
+    checked = await verify_reply(TWO_CLAIMS, PASSAGES, OneCall(verdict(False, False)))
+    assert checked.reply == ""
+
+
 async def test_nothing_to_check_costs_no_call():
     call = OneCall(verdict(True))
     checked = await verify_reply("Aucune étiquette ici.", PASSAGES, call)
@@ -145,6 +163,18 @@ async def test_the_loop_refuses_when_no_claim_holds_up(retriever):
         deps=deps(retriever, llm, rewrite=False, verify=True),
     )
     assert record.refused and trace.outcome == "refused"
+
+
+async def test_a_label_after_the_full_stop_does_not_outlive_its_dropped_claim(retriever):
+    llm = ScriptedLLM(
+        lambda system: f"Le CDD dure dix ans. {label_of(system, ART5.text)}", verdict(False)
+    )
+    record, trace = await solve(
+        Task(id="q04", question="durée maximale du contrat à durée déterminée"),
+        deps=deps(retriever, llm, rewrite=False, verify=True),
+    )
+    assert record.refused and record.citations == []
+    assert trace.outcome == "refused"
 
 
 async def test_the_loop_keeps_the_answer_when_the_verifier_fails(retriever):
