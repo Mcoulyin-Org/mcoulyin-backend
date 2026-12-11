@@ -123,7 +123,7 @@ class Settings(BaseSettings):
     llm_sole_slot_cooldown_s: int = Field(default=5, ge=0)
     # Answers to a first message (no history) are reused for the same question and corpus
     answer_cache_size: int = Field(default=512, ge=0)
-    api_key: str | None = None  # Bearer token required by /chat and /feedback
+    api_key: str | None = None  # Bearer token for every user route: tasks, chat, feedback
     admin_api_key: str | None = None
     qdrant_url: str = "http://qdrant:6333"
     qdrant_collection: str = "mcclub"
