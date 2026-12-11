@@ -33,7 +33,9 @@ log = structlog.get_logger(__name__)
 MAX_LLM_CALLS = 15  # PRD FR-6
 MAX_QUERIES = 6
 PER_QUERY_TOP_N = 5
-MAX_PASSAGES = 16
+MAX_PASSAGES = 24  # 16 left the rule of a clause worded unlike the law out (2026-12-11 e2e)
+MAX_CLAUSE_QUERIES = 8  # each clause also searches by its own text, which bridges wording
+CLAUSE_QUERY_CHARS = 300
 MAX_PARTS_PER_HIT = 3  # a hit in a long annex brings its neighbours, not the whole annex
 MAX_REQUIREMENTS = 12
 CHECK_BATCH = 4  # requirements per check call: 4 findings per reply, well under the output cap
@@ -131,7 +133,7 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
     words = TEXT[language]
     instruction = task.instruction or words["instruction"]
     doc_type, queries = await _classify(deps, budget, instruction, clauses, trace)
-    passages = await retrieve_rules(deps, [instruction, *queries], trace)
+    passages = await retrieve_rules(deps, [instruction, *queries, *_clause_queries(clauses)], trace)
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
@@ -310,9 +312,12 @@ async def retrieve_rules(deps: AgentDeps, queries: list[str], trace: Trace) -> l
         for found in per_query:
             if rank < len(found):
                 hits.setdefault(found[rank].passage.passage_id, found[rank])
+    # Articles first: an annex or preamble part can't be cited (no article), and a long annex
+    # (a model cahier des charges) otherwise fills the context and leaves nothing to cite
+    ordered_hits = sorted(hits.values(), key=lambda h: h.passage.article is None)
     passages: list[Passage] = []
     seen: set[str] = set()
-    for hit in hits.values():
+    for hit in ordered_hits:
         if len(passages) >= MAX_PASSAGES:
             break
         for part in _around(await deps.retriever.article(hit.passage), hit.passage):
@@ -327,6 +332,12 @@ async def retrieve_rules(deps: AgentDeps, queries: list[str], trace: Trace) -> l
         duration_ms=_ms(started),
     )
     return passages
+
+
+def _clause_queries(clauses: list[Clause]) -> list[str]:
+    """The text of the clauses that state something (not a bare title or a party line)."""
+    texts = [" ".join(c.text.split())[:CLAUSE_QUERY_CHARS] for c in clauses]
+    return [t for t in texts if len(t) >= 60][:MAX_CLAUSE_QUERIES]
 
 
 def _around(parts: list[Passage], hit: Passage) -> list[Passage]:
