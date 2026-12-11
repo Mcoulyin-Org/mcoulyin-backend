@@ -367,6 +367,9 @@ async def test_article_passages_come_before_annex_parts_that_cannot_be_cited():
     trace = Trace(task_id="d", task_kind="document", language="fr", model="test")
     passages = await retrieve_rules(SimpleNamespace(retriever=Retriever()), ["q"], trace)
     assert passages[0] == DEX3
+    queries = [f"q{i}" for i in range(12)]  # many queries: the cap, not the hits, sets the size
+    capped = await retrieve_rules(SimpleNamespace(retriever=Retriever()), queries, trace, limit=3)
+    assert len(capped) == 3  # a draft keeps a smaller context than a check
 
 
 async def test_the_planned_queries_search_before_the_generic_instruction(retriever):
