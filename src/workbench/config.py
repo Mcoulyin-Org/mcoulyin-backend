@@ -119,6 +119,8 @@ class Settings(BaseSettings):
     # After a 429 with no usable retry hint: Gemini's says "retry in ~5 s" (per-minute cap);
     # a daily-quota 429 is not paused, it is taken out until the provider's reset
     llm_rate_limit_cooldown_s: int = Field(default=10, gt=0)
+    # Brief pause when the sole usable slot hits a 5xx/error, instead of a 2-10 min blackout
+    llm_sole_slot_cooldown_s: int = Field(default=5, ge=0)
     # Answers to a first message (no history) are reused for the same question and corpus
     answer_cache_size: int = Field(default=512, ge=0)
     api_key: str | None = None  # Bearer token required by /chat and /feedback
@@ -135,7 +137,9 @@ class Settings(BaseSettings):
     # raises the cap instead of hitting an old constant
     llm_daily_limit: int = Field(default=0, ge=0)
     llm_reserve: int = Field(default=5, ge=0)
-    llm_timeout_s: int = Field(default=25, gt=0)
+    # Per-call HTTP timeout: heavy check/draft steps (2500 max tokens, 24 passages) normally
+    # take 10-20 s, so 25 s tripped on minor latency spikes; 90 s cleared 4/4 test docs (2026-12-11)
+    llm_timeout_s: int = Field(default=90, gt=0)
     # Cap on visible answer tokens; thinking is billed as output, and the provider default lets
     # a reasoning model run long. 0 = the provider's own default. 2500: a full contract draft
     # or a check report fits (800 cut drafts mid-clause, 2026-12-11); Q&A answers stay ~300.

@@ -554,6 +554,10 @@ class ProviderChain:
             return True
         return not (slot.quota.remaining == 0 or slot.quota.tokens_spent)
 
+    def _has_other_usable_slot(self, current: _Slot, now: float) -> bool:
+        """Whether another slot can currently serve calls (so cooling shifts traffic)."""
+        return any(s is not current and self._available(s, now) for s in self._slots)
+
     def _settle(self, slot: _Slot, result: GenerationResult) -> GenerationResult:
         """Turn a failure into the right cool-down, and a success into a token record."""
         now = self.clock()
@@ -579,14 +583,25 @@ class ProviderChain:
             with self._lock:
                 slot.blocked_until = now + pause
                 slot.level += 1
-        elif result.error in _FAILURES:
-            pause = min(
-                self.settings.llm_provider_cooldown_s * 2**slot.level,
-                self.settings.llm_backoff_max_s,
-            )
+        elif result.error == "timeout":
+            # A slow request does not mean the provider is down: never escalate slot.level, and
+            # never park the sole usable slot (parking it turns 1 latency spike into a cascade of
+            # instant providers_exhausted refusals across the next tasks).
             with self._lock:
-                slot.blocked_until = now + pause
-                slot.level += 1
+                if self._has_other_usable_slot(slot, now):
+                    slot.blocked_until = now + self.settings.llm_rate_limit_cooldown_s
+        elif result.error in _FAILURES:
+            with self._lock:
+                if self._has_other_usable_slot(slot, now):
+                    pause = min(
+                        self.settings.llm_provider_cooldown_s * 2**slot.level,
+                        self.settings.llm_backoff_max_s,
+                    )
+                    slot.blocked_until = now + pause
+                    slot.level += 1
+                else:
+                    # Last usable slot: pause briefly instead of a 2-10 min escalating blackout.
+                    slot.blocked_until = now + self.settings.llm_sole_slot_cooldown_s
         else:
             with self._lock:
                 slot.level = 0
