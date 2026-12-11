@@ -48,7 +48,8 @@ MAX_QUERIES = 6
 # expected obligations (2026-12-11).
 # The first search finds the text the document falls under, but only a few of its articles: the
 # rest of the budget searches the same queries inside that text (dev briefs: 17 -> 22 of 34
-# expected articles retrieved, 2026-12-11). Two texts instead of one: 20.
+# expected articles retrieved, 2026-12-11). Two texts instead of one: 20. Adding one query per
+# template section to that second round: 20 -> 23 of 34 on the dry-run plans (2026-12-11).
 FIRST_PASSAGES = 16
 
 TEXT: dict[Language, dict[str, str]] = {
@@ -94,7 +95,10 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
 
     doc_type, template, missing, queries = await _plan(deps, budget, brief, instruction, trace)
     topics = search_topics(template, language)
-    passages = await _rules(deps, [brief.strip() or instruction, *queries, *topics], trace)
+    sections = [f"{s} {template.name[language]}" for s in template.sections[language]]
+    passages = await _rules(
+        deps, [brief.strip() or instruction, *queries, *topics], sections, trace
+    )
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
@@ -172,13 +176,18 @@ _RULE_LINE = re.compile(r"[-*_ ]+")
 _PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,80}\]")
 
 
-async def _rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
-    """The brief's own words and the planned queries, then the same queries inside the
-    governing text. The brief, not the instruction, searches: it names the parties' status and
-    the facts ("domicilie son activité à son lieu de résidence"), the instruction only the task
+async def _rules(
+    deps: AgentDeps, queries: list[str], sections: list[str], trace: Trace
+) -> list[Passage]:
+    """The brief's own words and the planned queries, then the same queries and one per
+    template section ("Modalités de paiement marché public") inside the governing text. The
+    brief, not the instruction, searches: it names the parties' status and the facts
+    ("domicilie son activité à son lieu de résidence"), the instruction only the task
     ("Rédige ce document…")."""
     cap = get_settings().draft_max_passages
-    return await retrieve_with_governing(deps, queries, trace, FIRST_PASSAGES, cap)
+    return await retrieve_with_governing(
+        deps, queries, trace, FIRST_PASSAGES, cap, within_only=sections
+    )
 
 
 def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:

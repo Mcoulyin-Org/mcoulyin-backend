@@ -10,6 +10,7 @@ requirement. Every step goes to the trace.
 
 import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -368,11 +369,14 @@ async def retrieve_with_governing(
     trace: Trace,
     first: int,
     limit: int,
+    *,
+    within_only: Sequence[str] = (),
 ) -> list[Passage]:
     """``first`` passages from every query, then the rest of ``limit`` from the same queries
     inside the text most of the citable ones come from (its amending texts included): the
     general queries find the governing text, its other articles hold the rules they missed.
-    One ``search`` step per round."""
+    ``within_only`` queries search that second round only, after the others. One ``search``
+    step per round."""
     passages = await retrieve_rules(deps, queries, trace, limit=min(first, limit))
     counts = Counter(p.text_key for p in passages if p.article)
     if not counts or len(passages) >= limit:
@@ -380,7 +384,7 @@ async def retrieve_with_governing(
     governing = counts.most_common(1)[0][0]
     more = await retrieve_rules(
         deps,
-        queries,
+        [*queries, *within_only],
         trace,
         limit=limit - len(passages),
         within=(governing,),
