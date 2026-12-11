@@ -170,6 +170,9 @@ class Settings(BaseSettings):
     # Where scripts/jo_scrape.py writes the gazette, as {year}/F2020001.pdf (the "open the page"
     # link of the passage panel)
     gazette_pdf_dir: Path = Path("data/pdf")
+    # Fetch an issue we don't hold from joradp.dz into gazette_pdf_dir on first view, since
+    # joradp.dz can't be framed by the UI; off = redirect to joradp.dz instead
+    gazette_fetch: bool = True
     # A checked document is held only while its task runs; larger uploads are refused
     task_upload_max_mb: int = Field(default=20, gt=0)
     log_level: str = "INFO"

@@ -4,11 +4,13 @@ import json
 from collections.abc import Generator
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.legal_helpers import fixture_passages
 from workbench.agent.deps import AgentDeps, configure
+from workbench.api import passages as passages_api
 from workbench.api import tasks as tasks_api
 from workbench.config import Settings
 from workbench.legal.models import AnswerRecord, Citation, Trace
@@ -187,7 +189,33 @@ def test_the_gazette_pdf_is_served_inline_and_nothing_else(client, tmp_path) -> 
     assert client.get("/api/v1/gazette/secret.pdf").status_code == 404
 
 
-def test_a_gazette_issue_we_do_not_hold_redirects_to_joradp(client) -> None:
+def test_an_issue_we_do_not_hold_is_fetched_once_and_served_inline(
+    client, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetched = []
+
+    async def fake_download(url: str, path: Path) -> bool:
+        fetched.append(url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"%PDF-1.4 fetched")
+        return True
+
+    monkeypatch.setattr(passages_api, "_download", fake_download)
+    for _ in range(2):
+        response = client.get("/api/v1/gazette/F2023022.pdf", follow_redirects=False)
+        assert response.status_code == 200 and response.content == b"%PDF-1.4 fetched"
+        assert response.headers["content-disposition"].startswith("inline")
+    assert fetched == ["https://www.joradp.dz/FTP/JO-FRANCAIS/2023/F2023022.pdf"]
+    assert (tmp_path / "pdf" / "2023" / "F2023022.pdf").is_file()
+
+
+def test_a_gazette_issue_we_cannot_fetch_redirects_to_joradp(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_download(url: str, path: Path) -> bool:
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(passages_api, "_download", no_download)
     for name, official in [
         ("F2025091.pdf", "https://www.joradp.dz/FTP/JO-FRANCAIS/2025/F2025091.pdf"),
         ("A2020001.pdf", "https://www.joradp.dz/FTP/JO-ARABE/2020/A2020001.pdf"),

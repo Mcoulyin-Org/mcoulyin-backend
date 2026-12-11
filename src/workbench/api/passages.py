@@ -4,21 +4,35 @@
   edition, and where to open the gazette page. The permalink the jury can ask for.
 - ``GET /api/v1/gazette/{pdf_file}``: our copy of an issue (``F2020001.pdf``), served inline.
   ``pdf_url`` in the passage already carries ``#page=N``. When we hold no copy of the issue, it
-  redirects to the official PDF on joradp.dz; the browser keeps ``#page=N`` across the redirect.
+  is fetched once from joradp.dz into ``GAZETTE_PDF_DIR`` and served from there: joradp.dz
+  forbids framing (``frame-ancestors 'self'``), so the UI's page viewer can only show our copy.
+  If that fetch fails, it redirects to the official PDF (which still opens in a new tab); the
+  browser keeps ``#page=N`` across the redirect.
 
 Both are public reads of published gazette text: no API key, no LLM call.
 """
 
+import asyncio
 import re
+from pathlib import Path
 from typing import Any
 
+import httpx
+import structlog
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import FileResponse, RedirectResponse
 
 from workbench.agent.deps import configured
 from workbench.legal.models import PASSAGE_ID_RE, Passage, joradp_url
 
+log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["passages"])
+
+# joradp.dz: at most 4 concurrent requests (CLAUDE.md), one download per issue at a time
+_FETCH_SLOTS = asyncio.Semaphore(4)
+_FETCH_LOCKS: dict[str, asyncio.Lock] = {}
+_FETCH_TIMEOUT_S = 60.0
+_MAX_PDF_BYTES = 200 << 20
 
 _PDF_FILE = re.compile(r"^(?P<edition>[FA])(?P<year>20\d\d)(?P<number>\d{3})\.pdf$")
 
@@ -66,15 +80,58 @@ async def get_gazette(pdf_file: str, request: Request) -> FileResponse | Redirec
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Gazette issue not found."
         )
-    root = request.app.state.workbench_state.settings.gazette_pdf_dir
-    path = root / found["year"] / pdf_file
-    if not path.is_file():
-        # No local copy (PDFs never ship with the repo): send the reader to the official one.
-        # No fragment here, so the browser keeps the #page=N it asked for.
-        official = joradp_url(
-            found["edition"], int(found["year"]), int(found["number"]), page=1
-        ).split("#")[0]
+    settings = request.app.state.workbench_state.settings
+    path = settings.gazette_pdf_dir / found["year"] / pdf_file
+    # No fragment here, so the browser keeps the #page=N it asked for.
+    official = joradp_url(found["edition"], int(found["year"]), int(found["number"]), page=1).split(
+        "#"
+    )[0]
+    if not path.is_file() and not (settings.gazette_fetch and await _fetch(official, path)):
+        # No local copy (PDFs never ship with the repo) and none fetched: the official one.
         return RedirectResponse(official, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
     return FileResponse(
         path, media_type="application/pdf", filename=pdf_file, content_disposition_type="inline"
     )
+
+
+async def _fetch(url: str, path: Path) -> bool:
+    """Keep our own copy of one issue, downloaded once from joradp.dz; False if it failed."""
+    lock = _FETCH_LOCKS.setdefault(path.name, asyncio.Lock())
+    async with lock, _FETCH_SLOTS:
+        if path.is_file():  # another request fetched it while this one waited
+            return True
+        try:
+            return await _download(url, path)
+        except (httpx.HTTPError, OSError) as exc:
+            log.warning("gazette.fetch_failed", issue=path.name, error=type(exc).__name__)
+            return False
+
+
+async def _download(url: str, path: Path) -> bool:
+    """Stream ``url`` to ``path`` through a ``.part`` file; only a whole PDF is kept."""
+    part = path.with_suffix(".part")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        async with (
+            httpx.AsyncClient(timeout=_FETCH_TIMEOUT_S, follow_redirects=True) as client,
+            client.stream("GET", url) as response,
+        ):
+            if response.status_code != status.HTTP_200_OK:
+                log.warning("gazette.fetch_failed", issue=path.name, status=response.status_code)
+                return False
+            size = 0
+            with part.open("wb") as out:
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > _MAX_PDF_BYTES:
+                        return False
+                    out.write(chunk)
+        with part.open("rb") as head:
+            if head.read(5) != b"%PDF-":
+                log.warning("gazette.fetch_failed", issue=path.name, error="not a PDF")
+                return False
+        part.replace(path)
+        log.info("gazette.fetched", issue=path.name, bytes=size)
+        return True
+    finally:
+        part.unlink(missing_ok=True)
