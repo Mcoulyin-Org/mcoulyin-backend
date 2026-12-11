@@ -149,7 +149,7 @@ def read_gazette(data: bytes, edition: str, *, tessdata: Path = _DEFAULT_TESSDAT
 
 
 # Bump when gazette_layout's output changes: cached readings of an older version are redone.
-EXTRACTOR_VERSION = 4  # 4: line-based gutter + table guard, tatweel height, accents, PUA, OCR
+EXTRACTOR_VERSION = 5  # 5: zones without a gutter retried at smaller gaps (annex under columns)
 
 
 def cached_reading(pdf: Path, edition: str, cache_dir: Path) -> Reading:

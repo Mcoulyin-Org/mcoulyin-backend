@@ -89,6 +89,13 @@ MIN_ROTATED = 20
 # A page-wide empty band this tall (pt) separates two stacks of columns. Measured: gaps between
 # texts 26-27 pt, ordinary line and paragraph gaps at most 11 pt.
 BAND_GAP = 18.0
+# A zone without a gutter is retried at smaller page-wide gaps: a two-column text can end right
+# above a full-width annex table (measured 11.6-12.1 pt between them), whose rows cross the
+# gutter. A cut is kept only if a side of at least SPLIT_MIN_LINES lines then has a gutter across
+# the page centre: a budget table's header and first rows have a gap at their amounts column
+# (measured x 343-386 on a 595 pt page), the columns' gutter is at x 285-309.
+SPLIT_GAP = 8.0
+SPLIT_MIN_LINES = 8
 
 _LTR_CHAR = re.compile(r"[0-9A-Za-z٠-٩۰-۹À-ɏ]")
 # Separators that stay inside a left-to-right run when they sit between two LTR characters
@@ -688,8 +695,8 @@ def page_text(page: pdfium.PdfPage, rtl: bool) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def _band_breaks(lines: list[list[Unit]]) -> list[float]:
-    """Heights (descending) of page-wide empty bands at least BAND_GAP tall.
+def _band_breaks(lines: list[list[Unit]], min_gap: float = BAND_GAP) -> list[float]:
+    """Heights (descending) of page-wide empty bands at least ``min_gap`` tall.
 
     A text that ends mid-page fills both columns above a drawn rule (a graphic, not text) and
     the next text fills both columns below it. With no text line across the page to mark it,
@@ -706,7 +713,7 @@ def _band_breaks(lines: list[list[Unit]]) -> list[float]:
     breaks = [
         (merged[i][1] + merged[i + 1][0]) / 2
         for i in range(len(merged) - 1)
-        if merged[i + 1][0] - merged[i][1] >= BAND_GAP
+        if merged[i + 1][0] - merged[i][1] >= min_gap
     ]
     return sorted(breaks, reverse=True)
 
@@ -761,6 +768,34 @@ def _zone_lines(
     return out_lines
 
 
+def _split_zone(units: list[Unit], width: float) -> list[list[Unit]]:
+    """``units`` as one zone, or cut (top to bottom) at the smaller gaps that free a gutter.
+
+    Only zones with no gutter are retried, so a page laid out in columns today is unchanged.
+    """
+    if _gutter(units, width) is not None:
+        return [units]
+    centre = width / 2
+    lines = [((min(u.bottom for u in ln) + max(u.top for u in ln)) / 2, ln) for ln in _lines(units)]
+    for y in _band_breaks([ln for _, ln in lines], SPLIT_GAP):
+        for above in (True, False):
+            side = [ln for mid, ln in lines if (mid >= y) == above]
+            # A gutter across the centre has at most GUTTER_MAX_CROSS of the lines crossing it:
+            # checked here first, since most zones without a gutter are tables that fail it.
+            crossing = sum(
+                1 for ln in side if any(u.left <= centre <= u.right and not _is_mark(u) for u in ln)
+            )
+            if len(side) < SPLIT_MIN_LINES or crossing > GUTTER_MAX_CROSS * len(side):
+                continue
+            part = [u for u in units if ((u.bottom + u.top) / 2 >= y) == above]
+            gutter = _gutter(part, width)
+            if gutter is not None and gutter[0] <= centre <= gutter[1]:
+                top = [u for u in units if (u.bottom + u.top) / 2 >= y]
+                bottom = [u for u in units if (u.bottom + u.top) / 2 < y]
+                return _split_zone(top, width) + _split_zone(bottom, width)
+    return [units]
+
+
 def _layout(
     units: list[Unit], spaced: set[tuple[int, int]], rtl: bool, width: float, height: float,
     header: bool,
@@ -780,8 +815,8 @@ def _layout(
         zones[sum(1 for y in breaks if centre < y)].append(u)
     out_lines: list[tuple[float, str]] = []
     for zone in zones:
-        if zone:
-            out_lines += _zone_lines(zone, spaced, rtl, width)
+        for part in _split_zone(zone, width) if zone else []:
+            out_lines += _zone_lines(part, spaced, rtl, width)
     body = _join_paragraphs(out_lines)
     return "\n".join(head) + "\n\n" + body if head else body
 
