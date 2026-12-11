@@ -432,11 +432,14 @@ async def list_requirements(
     passages: list[Passage],
     trace: Trace,
     clauses: list[Clause] | None = None,
+    *,
+    sections: Sequence[str] = (),
+    limit: int = MAX_REQUIREMENTS,
 ) -> list[Requirement]:
     started = time.perf_counter()
     outline = [(c.id, c.title, c.text) for c in clauses or []]
     system, user = build_requirements_prompt(
-        instruction, doc_type, language, passages, outline=outline
+        instruction, doc_type, language, passages, outline=outline, sections=sections, limit=limit
     )
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
@@ -450,7 +453,7 @@ async def list_requirements(
             requirements.append(
                 Requirement(len(requirements) + 1, item["text"].strip(), labels, kind)
             )
-    requirements = requirements[:MAX_REQUIREMENTS]
+    requirements = requirements[:limit]
     trace.add(
         "plan",
         f"Checklist: {len(requirements)} requirement(s)",

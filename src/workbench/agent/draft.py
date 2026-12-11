@@ -54,6 +54,10 @@ MAX_QUERIES = 6
 # expected articles retrieved, 2026-12-11). Two texts instead of one: 20. Adding one query per
 # template section to that second round: 20 -> 23 of 34 on the dry-run plans (2026-12-11).
 FIRST_PASSAGES = 16
+# A checklist rule per template section first, 16 at most: at the check agent's 12, a public
+# procurement draft spent two on payment and two on disputes and had none left for termination,
+# a section the draft then left "[Sans objet]" with its article retrieved (2026-12-11).
+MAX_REQUIREMENTS = 16
 
 TEXT: dict[Language, dict[str, str]] = {
     "fr": {
@@ -131,7 +135,15 @@ async def _draft(
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
     requirements = await list_requirements(
-        deps, budget, f"{brief}\n\n{instruction}", doc_type, language, passages, trace
+        deps,
+        budget,
+        f"{brief}\n\n{instruction}",
+        doc_type,
+        language,
+        passages,
+        trace,
+        sections=template.sections[language],
+        limit=MAX_REQUIREMENTS,
     )
     draft = await _write(
         deps,

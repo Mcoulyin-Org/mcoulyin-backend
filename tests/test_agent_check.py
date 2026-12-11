@@ -203,6 +203,8 @@ async def test_the_checklist_sees_the_document_outline(retriever):
     assert "written in French" in classify_system
     assert "Document outline" in requirements_user and "Licenciement" in requirements_user
     assert "quarante-huit (48) mois" in requirements_user  # a clause's opening, not its title only
+    assert "Sections of the document to draft" not in requirements_user  # drafts only
+    assert "at most 12 requirements" in llm.prompts[1][0]
 
 
 def test_one_clause_flagged_twice_under_one_text_is_one_finding_citing_both_articles():
