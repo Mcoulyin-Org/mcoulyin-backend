@@ -533,7 +533,7 @@ Rules:
 - P2 stays the single owner of `agent.solve` and the verifier. Helpers work in their own files (`agent/draft_templates/`, `eval/legal/ar_*`) and send PRs that P2 reviews.
 - P4's UI wiring (Fri 18:00) still comes first. Drafting help fills the gaps before and after it.
 - If dry run #1 (Fri 20:00) shows checking is the weakest flow, P4 moves from drafting to the check agent's test documents and findings scoring. P3 makes that call from the numbers.
-- 2026-12-11: a teammate who finished their slice helps P4 with the UI, in the front-end repo only. P4 keeps the desktop French flows, the 1-click gazette page and the real API wiring. The helper takes the Arabic desktop screens, the RTL polish and the Arabic copy. History and mobile layouts are stretch goals, after the rest (mobile stays out of scope per §10). Drafting, test documents, README and pitch stay with P4.
+- 2026-12-11: P3 (`abdelrzz9`), who finished their slice, helps P4 with the UI, in the front-end repo only. P4 keeps the desktop French flows, the 1-click gazette page and the real API wiring. P3 takes the Arabic desktop screens, the RTL polish and the Arabic copy. History and mobile layouts are stretch goals, after the rest (mobile stays out of scope per §10). Drafting, test documents, README and pitch stay with P4.
 
 **Handoff points:**
 
