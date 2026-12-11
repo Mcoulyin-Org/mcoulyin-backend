@@ -9,6 +9,8 @@ from tests.legal_helpers import PASSAGES_JSONL, make_passage_retriever, passage
 from tests.test_agent_qa import ScriptedLLM, label_of
 from tests.test_agent_verify import verdict
 from workbench.agent import AgentDeps, solve
+from workbench.agent.check import Finding, Requirement, _merge_repeats
+from workbench.agent.document import Clause
 from workbench.legal.models import Citation, Task
 from workbench.llm.client import GenerationResult, GenerationUsage
 
@@ -199,6 +201,28 @@ async def test_the_checklist_sees_the_document_outline(retriever):
     requirements_user = llm.prompts[1][1]
     assert "written in French" in classify_system
     assert "Document outline" in requirements_user and "Licenciement" in requirements_user
+    assert "quarante-huit (48) mois" in requirements_user  # a clause's opening, not its title only
+
+
+def test_one_clause_flagged_twice_under_one_article_is_one_finding():
+    clause = Clause("C4", "Obligations fiscales", "dispensé de tout NIF", 1)
+    nif = Requirement(1, "Obtenir un NIF.", (2,))
+    returns = Requirement(2, "Déclarer le chiffre d'affaires.", (2,))
+    social = Requirement(3, "Se déclarer à la sécurité sociale.", (3,))
+    findings = [
+        Finding(nif, "contradicted", clause, "dispensé", "a", "b"),
+        Finding(returns, "contradicted", clause, "dispensé", "c", "d"),
+        Finding(social, "contradicted", clause, "dispensé", "e", "f"),
+        Finding(nif, "missing", None, "", "g", "h"),
+        Finding(returns, "missing", None, "", "i", "j"),
+    ]
+    kept = _merge_repeats(findings)
+    assert [(f.requirement.id, f.status) for f in kept] == [
+        (1, "contradicted"),
+        (3, "contradicted"),  # another article: another finding
+        (1, "missing"),
+        (2, "missing"),  # a missing mention has no clause to repeat
+    ]
 
 
 async def test_an_arabic_instruction_gets_an_arabic_report(retriever):
