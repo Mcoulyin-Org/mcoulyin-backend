@@ -23,8 +23,10 @@ class RunnerSettings(BaseSettings):
     # Optional local on-disk Qdrant directory for Docker-free runs (PRD §2.1).
     qdrant_path: Path | None = None
     # Per-request Qdrant timeout. The first searches on a cold on-disk index, or 8 workers
-    # searching at once, took over 5 s and refused the question (7 of 49 dev questions, 2026-12-11).
-    qdrant_timeout_s: float = Field(default=5.0, gt=0)
+    # searching at once, took over 5 s and refused the question (7 of 49 dev questions, 2026-12-11;
+    # 4 of 120 with 6 workers on local Ollama). 20 s: a slow search still answers, and a hung one
+    # costs a task 20 s of the 38-minute window.
+    qdrant_timeout_s: float = Field(default=20.0, gt=0)
     # Run the claim verifier on every cited answer (disable for A/B evals).
     verify: bool = True
     # Retry tasks that ended in outcome="fallback" once after the main pass if deadline permits.
