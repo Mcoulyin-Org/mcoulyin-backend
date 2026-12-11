@@ -22,7 +22,9 @@ it says so in the user's language and lists the passages as sources (I2, I3, I4)
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 
+from workbench.ingest.legal_chunk import citation_text as canonical_citation
 from workbench.legal.models import Citation, Language, Passage
 from workbench.messages import NO_ANSWER, UNAVAILABLE
 from workbench.schemas import Chunk, QueryLang, Source
@@ -355,7 +357,14 @@ def citation_text(
     name = _TEXT_NAMES[language].get(passage.text_type)
     if name and passage.text_number:
         return f"{name} {passage.text_number}"
-    return passage.citation_text
+    # No twin and no number (an arrêté only in one edition): type + date in ``language``,
+    # built the way the chunker builds citation_text, rather than the other edition's name
+    return canonical_citation(
+        SimpleNamespace(
+            text_type=passage.text_type, number=passage.text_number, text_date=passage.text_date
+        ),
+        language,
+    )
 
 
 def article_reference(article: str, language: Language) -> str:

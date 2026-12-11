@@ -111,11 +111,15 @@ def test_an_arabic_answer_citing_a_french_passage_names_the_text_in_arabic():
     assert out.passages == [DEX3.passage_id]  # the passage actually used, not its twin
 
 
-def test_citation_text_prefers_the_twin_then_the_canonical_form_then_its_own():
+def test_citation_text_prefers_the_twin_then_the_canonical_form():
     assert citation_text(ART5, "fr") == "Loi n° 25-9001"
     assert citation_text(AR_ART5, "fr", TWINS) == "Loi n° 25-9001"
     assert citation_text(AR_ART5, "fr") == "Loi n° 25-9001"  # no twins: canonical form
-    assert citation_text(ARRETE, "ar", TWINS) == "Arrêté du 13 novembre 2025"  # nothing better
+    assert citation_text(ARRETE, "fr", TWINS) == "Arrêté du 13 novembre 2025"
+
+
+def test_an_unnumbered_text_with_no_twin_is_named_by_type_and_date_in_the_answer_language():
+    assert citation_text(ARRETE, "ar", TWINS) == "القرار المؤرخ في 13 نوفمبر 2025"
 
 
 @pytest.mark.parametrize(
