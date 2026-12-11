@@ -3,6 +3,7 @@ import unicodedata
 import pytest
 
 from workbench.text.normalize import (
+    ascii_digits,
     fold_for_search,
     join_number_spaces,
     normalize_text,
@@ -280,3 +281,8 @@ def test_join_number_spaces_stays_within_a_line():
     assert join_number_spaces("(641 .711 .000 DA)") == join_number_spaces(
         join_number_spaces("(641 .711 .000 DA)")
     )
+
+
+def test_ascii_digits_folds_only_digits():
+    assert ascii_digits("سنة 2٠١٩، رقم ٢١-٥٤٩ ۱۲") == "سنة 2019، رقم 21-549 12"
+    assert ascii_digits("Art. 5 — مُؤَرَّخ") == "Art. 5 — مُؤَرَّخ"
