@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -204,25 +205,43 @@ async def test_the_checklist_sees_the_document_outline(retriever):
     assert "quarante-huit (48) mois" in requirements_user  # a clause's opening, not its title only
 
 
-def test_one_clause_flagged_twice_under_one_article_is_one_finding():
-    clause = Clause("C4", "Obligations fiscales", "dispensé de tout NIF", 1)
-    nif = Requirement(1, "Obtenir un NIF.", (2,))
-    returns = Requirement(2, "Déclarer le chiffre d'affaires.", (2,))
-    social = Requirement(3, "Se déclarer à la sécurité sociale.", (3,))
+def test_one_clause_flagged_twice_under_one_text_is_one_finding_citing_both_articles():
+    clause = Clause("C4", "Obligations fiscales", "dispensé de tout NIF et de toute déclaration", 1)
+    passages = [SimpleNamespace(text_key=k) for k in ("loi-22-23", "loi-22-23", "dex-21-204")]
+    nif = Requirement(1, "Obtenir un NIF.", (1,))
+    returns = Requirement(2, "Déclarer le chiffre d'affaires.", (1,))
+    social = Requirement(3, "Se déclarer à la sécurité sociale.", (2,))
+    other = Requirement(4, "Une règle d'un autre texte.", (3,))
     findings = [
-        Finding(nif, "contradicted", clause, "dispensé", "a", "b"),
-        Finding(returns, "contradicted", clause, "dispensé", "c", "d"),
-        Finding(social, "contradicted", clause, "dispensé", "e", "f"),
-        Finding(nif, "missing", None, "", "g", "h"),
-        Finding(returns, "missing", None, "", "i", "j"),
+        Finding(nif, "contradicted", clause, "dispensé de tout NIF", "a", "b"),
+        Finding(returns, "contradicted", clause, "dispensé", "c", "d"),  # same article
+        Finding(social, "contradicted", clause, "dispensé de tout NIF et de toute", "e", "f"),
+        Finding(other, "contradicted", clause, "dispensé de tout NIF", "g", "h"),
+        Finding(nif, "missing", None, "", "i", "j"),
+        Finding(returns, "missing", None, "", "k", "l"),
     ]
-    kept = _merge_repeats(findings)
-    assert [(f.requirement.id, f.status) for f in kept] == [
-        (1, "contradicted"),
-        (3, "contradicted"),  # another article: another finding
-        (1, "missing"),
-        (2, "missing"),  # a missing mention has no clause to repeat
+    kept = _merge_repeats(findings, passages)
+    assert [(f.requirement.id, f.status, f.issue) for f in kept] == [
+        (1, "contradicted", "a"),
+        (4, "contradicted", "g"),  # another text: another finding
+        (1, "missing", "i"),
+        (2, "missing", "k"),  # a missing mention has no clause to repeat
     ]
+    assert kept[0].requirement.labels == (1, 2)  # cites both articles of the text
+
+
+async def test_a_party_duty_judged_missing_is_not_a_finding(retriever):
+    def with_a_duty(system):
+        data = json.loads(requirements(system))
+        data["requirements"][3]["kind"] = "duty"  # the personnel register: the employer's act
+        return json.dumps(data)
+
+    llm = ScriptedLLM(CLASSIFY, with_a_duty, DEFECTS, verdict(True, True, True))
+    record, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
+    assert "[MANQUANT]" not in record.answer and "registre du personnel" not in record.answer
+    check = next(s for s in trace.steps if s.kind == "check")
+    assert check.detail["duties_not_missing"] == [4]
+    assert trace.steps[3].detail["requirements"][3]["kind"] == "duty"
 
 
 async def test_an_arabic_instruction_gets_an_arabic_report(retriever):
