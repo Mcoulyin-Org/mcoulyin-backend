@@ -77,7 +77,7 @@ fixture: ## 20 issue pairs of passages for the other slices: data/fixtures/passa
 index: ## Embed passages (cached .npy vectors) and upsert dense + BM25 into Qdrant
 	uv run python scripts/jo_index.py
 
-fetch-index: ## Download and extract a prebuilt Qdrant index into data/qdrant (INDEX_URL=...)
+fetch-index: ## Fetch corpus release (INDEX_RELEASE=h4.2-corpus-layout) or Qdrant tarball (INDEX_URL=...)
 	uv run python scripts/fetch_index.py
 
 fresh-clone-check: ## Reproducibility check in a clean /tmp clone (use FRESH_ARGS="..." for flags)
