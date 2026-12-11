@@ -33,16 +33,21 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 def _settings_never_read_dotenv():
     """Keep the suite hermetic: a real key in the developer's .env must not change a test.
 
-    ``Settings`` reads ``.env`` from the working directory, which is exactly what a deployment
-    wants and exactly what a test must not see: with the real pools present, provider-order
-    tests answered from a live key instead of their scripted one.
+    Settings classes read ``.env`` from the working directory, which is exactly what a deployment
+    wants and exactly what a test must not see: with the real pools or local paths present, tests
+    would see the developer's machine instead of their scripted inputs.
     """
     from workbench.config import Settings
+    from workbench.retrieval.settings import RetrievalSettings
+    from workbench.runner.settings import RunnerSettings
 
-    original = Settings.model_config.get("env_file")
-    Settings.model_config["env_file"] = None
+    classes = (Settings, IngestSettings, RetrievalSettings, RunnerSettings)
+    originals = [(cls, cls.model_config.get("env_file")) for cls in classes]
+    for cls, _ in originals:
+        cls.model_config["env_file"] = None
     yield
-    Settings.model_config["env_file"] = original
+    for cls, original in originals:
+        cls.model_config["env_file"] = original
 
 
 @pytest.fixture(autouse=True)

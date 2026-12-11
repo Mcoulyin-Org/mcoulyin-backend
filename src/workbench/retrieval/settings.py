@@ -21,6 +21,7 @@ MIN_RERANK_MAX_LENGTH = 640  # chunk cap 400 x 1.28 reranker/granite token ratio
 
 class RetrievalSettings(BaseSettings):
     model_config = SettingsConfigDict(
+        env_file=".env",
         env_prefix="RETRIEVAL_",
         extra="ignore",
         populate_by_name=True,

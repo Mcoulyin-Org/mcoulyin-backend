@@ -1,10 +1,14 @@
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from workbench.config import Settings
 from workbench.ingest.settings import IngestSettings, get_ingest_settings
+from workbench.retrieval.settings import RetrievalSettings
 
 _SHARED = {
     "TESSDATA_PREFIX",
@@ -179,3 +183,58 @@ def test_embed_max_length_must_fit_chunks(monkeypatch):
         IngestSettings()
     with pytest.raises(ValidationError):
         IngestSettings(embed_max_length=401)  # chunk_max_tokens + 2 = 402
+
+
+def test_dotenv_aligns_all_three_settings_classes_without_env_vars(monkeypatch, tmp_path):
+    """Issue #66: with only .env (no process env vars), all settings classes agree."""
+    dotenv = tmp_path / ".env"
+    models_dir = tmp_path / "models"
+    data_dir = tmp_path / "data"
+    dotenv.write_text(
+        f"QDRANT_URL=http://localhost:6333\nDATA_DIR={data_dir}\nMODELS_DIR={models_dir}\n",
+        encoding="utf-8",
+    )
+
+    app_cfg = Settings(_env_file=dotenv)
+    ing_cfg = IngestSettings(_env_file=dotenv)
+    ret_cfg = RetrievalSettings(_env_file=dotenv)
+
+    assert app_cfg.qdrant_url == ing_cfg.qdrant_url == "http://localhost:6333"
+    assert app_cfg.data_dir == ing_cfg.data_dir == data_dir
+    assert app_cfg.models_dir == ing_cfg.models_dir == ret_cfg.models_dir == models_dir
+    assert ing_cfg.tessdata_prefix == models_dir / "tessdata"
+    assert ing_cfg.chunk_tokenizer_path == models_dir / "chunk-tokenizer" / "tokenizer.json"
+
+    # Process env vars still win over .env (Docker Compose unaffected).
+    monkeypatch.setenv("QDRANT_URL", "http://qdrant:6333")
+    monkeypatch.setenv("MODELS_DIR", "/app/models")
+    assert Settings(_env_file=dotenv).qdrant_url == "http://qdrant:6333"
+    assert IngestSettings(_env_file=dotenv).qdrant_url == "http://qdrant:6333"
+    assert RetrievalSettings(_env_file=dotenv).models_dir == Path("/app/models")
+
+    # Fresh process in tmp_path (without conftest's dotenv guard) picks up .env automatically.
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _SHARED and not k.startswith(("INGEST_", "RETRIEVAL_"))
+    }
+    probe = (
+        "from workbench.config import Settings; "
+        "from workbench.ingest.settings import IngestSettings; "
+        "from workbench.retrieval.settings import RetrievalSettings; "
+        "a, i, r = Settings(), IngestSettings(), RetrievalSettings(); "
+        "assert a.qdrant_url == i.qdrant_url == 'http://localhost:6333'; "
+        "assert str(a.data_dir) == str(i.data_dir); "
+        "assert a.models_dir == i.models_dir == r.models_dir; "
+        "assert i.tessdata_prefix == i.models_dir / 'tessdata'; "
+        "assert i.chunk_tokenizer_path == i.models_dir / 'chunk-tokenizer' / 'tokenizer.json'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
