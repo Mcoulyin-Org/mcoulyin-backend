@@ -9,6 +9,7 @@ requirement. Every step goes to the trace.
 """
 
 import time
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -37,6 +38,10 @@ PER_QUERY_TOP_N = 5
 # into 24 kept each query's top 1-2 only. 32 on P4's 8 test documents (2026-12-11): defects
 # cited 21/28 and 20/28 at 24 -> 23/28, loi-23-12 art. 76 found. Drafts keep 24 (13 vs 16/34).
 MAX_PASSAGES = 32
+# A second round inside the governing text (as drafts do) retrieved more planted defects on
+# fixed queries (15/19 -> 18 at 20 + 12) but not end to end on P4's 8 documents (23/29 strict
+# either way, 2026-12-11): the smaller first round lost a second text's article. One round here.
+GOVERNING_TOP_N = 3
 MAX_CLAUSE_QUERIES = 8  # each clause also searches by its own text, which bridges wording
 CLAUSE_QUERY_CHARS = 300
 MAX_PARTS_PER_HIT = 3  # a hit in a long annex brings its neighbours, not the whole annex
@@ -354,6 +359,34 @@ async def retrieve_rules(
     return passages
 
 
+async def retrieve_with_governing(
+    deps: AgentDeps,
+    queries: list[str],
+    trace: Trace,
+    first: int,
+    limit: int = MAX_PASSAGES,
+) -> list[Passage]:
+    """``first`` passages from every query, then the rest of ``limit`` from the same queries
+    inside the text most of the citable ones come from (its amending texts included): the
+    general queries find the governing text, its other articles hold the rules they missed.
+    One ``search`` step per round."""
+    passages = await retrieve_rules(deps, queries, trace, limit=first)
+    counts = Counter(p.text_key for p in passages if p.article)
+    if not counts or len(passages) >= limit:
+        return passages
+    governing = counts.most_common(1)[0][0]
+    more = await retrieve_rules(
+        deps,
+        queries,
+        trace,
+        limit=limit - len(passages),
+        within=(governing,),
+        have=passages,
+        top_n=GOVERNING_TOP_N,
+    )
+    return passages + more
+
+
 def _clause_queries(clauses: list[Clause]) -> list[str]:
     """The text of the clauses that state something (not a bare title or a party line)."""
     texts = [" ".join(c.text.split())[:CLAUSE_QUERY_CHARS] for c in clauses]
@@ -569,6 +602,11 @@ def _joined(first: str, second: str) -> str:
 def _repeats(first: Finding, other: Finding, passages: list[Passage]) -> bool:
     if first.status != other.status or first.status == "satisfied":
         return False
+    if first.clause is None and other.clause is None:
+        # Two missing rules citing the same articles: one article that asks for several
+        # provisions (force majeure: deadlines suspended, no late penalties, the certificate),
+        # which the checklist split. One missing clause, with every issue and fix kept.
+        return _articles(first, passages) == _articles(other, passages)
     if first.clause is None or other.clause is None or first.clause.id != other.clause.id:
         return False
     if first.requirement.labels == other.requirement.labels:
@@ -577,6 +615,11 @@ def _repeats(first: Finding, other: Finding, passages: list[Passage]) -> bool:
     same_words = bool(a and b) and (a in b or b in a)
     texts = {passages[n - 1].text_key for n in first.requirement.labels}
     return same_words and any(passages[n - 1].text_key in texts for n in other.requirement.labels)
+
+
+def _articles(finding: Finding, passages: list[Passage]) -> set[tuple[str, str | None]]:
+    cited = (passages[n - 1] for n in finding.requirement.labels)
+    return {(p.text_key, p.article) for p in cited}
 
 
 async def _verify(

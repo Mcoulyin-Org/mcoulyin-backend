@@ -102,6 +102,8 @@ requirements met, in the report's order (a real one, from the fictional fixture 
 - One clause flagged twice under the same text is **one** finding: it cites the articles of both,
   and its `issue` and `fix` hold both sentences when they differ. Two different texts (a law and
   its decree) can still each flag the same clause.
+- Likewise, `missing` findings that cite exactly the same articles are **one** finding (an article
+  asking for several provisions), with every `issue` and `fix` sentence kept.
 - `clause` is `null` for a missing clause. `page` is `null` for text documents.
 - `passages` may hold both editions of an article (FR `f…` and AR `a…`): open the one in
   `Trace.language`.
