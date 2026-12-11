@@ -10,7 +10,7 @@ import pytest
 from tests.legal_helpers import make_passage_retriever
 from tests.test_agent_check import CLASSIFY, DEFECTS, FILES_DIR, TASK, requirements
 from tests.test_agent_check import deps as check_deps
-from tests.test_agent_draft import BRIEF, PLAN, SELF_CHECK, first_draft, revision
+from tests.test_agent_draft import BRIEF, KEEP_ALL, PLAN, SELF_CHECK, first_draft, revision
 from tests.test_agent_draft import deps as draft_deps
 from tests.test_agent_qa import ScriptedLLM
 from tests.test_agent_verify import verdict
@@ -28,6 +28,7 @@ CHECK_STEPS = [
 DRAFT_STEPS = [
     ("plan", {"doc_type", "parties", "facts", "missing", "queries", "error"}),
     ("search", {"queries", "hits"}),
+    ("plan", {"excluded", "error"}),
     ("search", {"queries", "hits", "filter"}),
     ("plan", {"requirements", "error"}),
     ("draft", {"chars", "labels", "error"}),
@@ -74,10 +75,10 @@ async def test_a_document_check_trace_has_the_documented_keys(retriever):
 
 
 async def test_a_draft_trace_has_the_documented_keys(retriever):
-    llm = ScriptedLLM(PLAN, requirements, first_draft, SELF_CHECK)
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, SELF_CHECK)
     llm.replies += [revision(llm), verdict(True, True, True, True)]
     _, trace = await solve(BRIEF, deps=draft_deps(retriever, llm))
 
     assert_steps(trace, DRAFT_STEPS)
-    assert all(set(r) == REQUIREMENT for r in trace.steps[3].detail["requirements"])
+    assert all(set(r) == REQUIREMENT for r in trace.steps[4].detail["requirements"])
     assert all(set(c) == {"text", "article"} for c in trace.steps[-1].detail["citations"])
