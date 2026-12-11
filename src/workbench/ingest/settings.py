@@ -7,7 +7,6 @@ and the names shared with the app config (``QDRANT_URL``, ``QDRANT_COLLECTION``,
 ``EMBED_MODEL``, ``EMBED_DIM``, ``MODELS_DIR``, ``DATA_DIR``), which are read as they are.
 """
 
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
@@ -18,12 +17,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _MB = 1024 * 1024
 
 
-def _default_tokenizer_path() -> Path:
-    return Path(os.environ.get("MODELS_DIR", "/app/models")) / "chunk-tokenizer" / "tokenizer.json"
-
-
 class IngestSettings(BaseSettings):
     model_config = SettingsConfigDict(
+        env_file=".env",
         env_prefix="INGEST_",
         extra="ignore",
         populate_by_name=True,
@@ -65,7 +61,7 @@ class IngestSettings(BaseSettings):
     chunk_min_tokens: int = Field(default=80, gt=0)
     chunk_max_header_tokens: int = Field(default=48, gt=0)
     chunk_context_header: bool = True
-    chunk_tokenizer_path: Path = Field(default_factory=_default_tokenizer_path)
+    chunk_tokenizer_path: Path = Path("/app/models/chunk-tokenizer/tokenizer.json")
 
     # Pipeline: shared names first, then INGEST_* (see specs/ingest-pipeline/design.md)
     qdrant_url: str = Field(default="http://qdrant:6333", validation_alias="QDRANT_URL")
@@ -85,6 +81,14 @@ class IngestSettings(BaseSettings):
     bm25_avg_len: float = Field(default=110, gt=0)  # measured mean on data/parsed chunks
     upsert_batch: int = Field(default=64, gt=0)
     reindex_on_startup: bool = True
+
+    @model_validator(mode="after")
+    def _derive_model_paths(self) -> Self:
+        if "chunk_tokenizer_path" not in self.model_fields_set:
+            self.chunk_tokenizer_path = self.models_dir / "chunk-tokenizer" / "tokenizer.json"
+        if "tessdata_prefix" not in self.model_fields_set:
+            self.tessdata_prefix = self.models_dir / "tessdata"
+        return self
 
     @model_validator(mode="after")
     def _check_chunk_sizes(self) -> Self:
