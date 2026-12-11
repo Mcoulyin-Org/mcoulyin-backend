@@ -112,13 +112,16 @@ requirements met, in the report's order (a real one, from the fictional fixture 
 
 ## Drafting (`kind: "brief"`)
 
-Steps: `plan` (brief) → `search` → `plan` (checklist) → `draft` → `check` (self-check, one per batch of requirements) →
-[`draft` (revision)] → `verify` → **`answer`**.
+Steps: `plan` (brief) → `search` → [`search` (in the governing text)] → `plan` (checklist) →
+`draft` → `check` (self-check, one per batch of requirements) → [`draft` (revision)] → `verify`
+→ **`answer`**.
 
 | Step | `detail` |
 |---|---|
 | `plan` "Plan: …" | `doc_type`, `parties`, `facts`, `missing`, `queries`, `error` |
-| `search`, `plan` (checklist), `check` | As for the document check. Here `check` is the draft's self-check |
+| `search` "Search the rules: …" | As for the document check. The brief's text is the last query (instead of the instruction) |
+| `search` "Search in loi-23-12: …" | `queries`, `hits`, `filter` (the text keys searched: the text most of the first search's citable passages come from). Only new passages, in `step.passages`. Absent when the first search found no citable article |
+| `plan` (checklist), `check` | As for the document check. Here `check` is the draft's self-check |
 | `draft` "Draft: N chars, M passage(s) cited" | `chars`, `labels`, `error` |
 | `draft` "Revise: N problem(s) fixed" / "Revise failed (…): first draft kept" | `problems`, `error` |
 | `verify` "Verify: dropped N of M sourced sentence(s)" | `checked`, `dropped`, `error` |

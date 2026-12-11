@@ -28,6 +28,7 @@ CHECK_STEPS = [
 DRAFT_STEPS = [
     ("plan", {"doc_type", "parties", "facts", "missing", "queries", "error"}),
     ("search", {"queries", "hits"}),
+    ("search", {"queries", "hits", "filter"}),
     ("plan", {"requirements", "error"}),
     ("draft", {"chars", "labels", "error"}),
     ("check", {"findings", "not_judged", "duties_not_missing", "error"}),
@@ -78,5 +79,5 @@ async def test_a_draft_trace_has_the_documented_keys(retriever):
     _, trace = await solve(BRIEF, deps=draft_deps(retriever, llm))
 
     assert_steps(trace, DRAFT_STEPS)
-    assert all(set(r) == REQUIREMENT for r in trace.steps[2].detail["requirements"])
+    assert all(set(r) == REQUIREMENT for r in trace.steps[3].detail["requirements"])
     assert all(set(c) == {"text", "article"} for c in trace.steps[-1].detail["citations"])
