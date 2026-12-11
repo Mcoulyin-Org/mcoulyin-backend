@@ -147,6 +147,18 @@ async def test_the_loop_refuses_when_no_claim_holds_up(retriever):
     assert record.refused and trace.outcome == "refused"
 
 
+async def test_a_label_after_the_full_stop_does_not_outlive_its_dropped_claim(retriever):
+    llm = ScriptedLLM(
+        lambda system: f"Le CDD dure dix ans. {label_of(system, ART5.text)}", verdict(False)
+    )
+    record, trace = await solve(
+        Task(id="q04", question="durée maximale du contrat à durée déterminée"),
+        deps=deps(retriever, llm, rewrite=False, verify=True),
+    )
+    assert record.refused and record.citations == []
+    assert trace.outcome == "refused"
+
+
 async def test_the_loop_keeps_the_answer_when_the_verifier_fails(retriever):
     failed = GenerationResult(None, GenerationUsage(llm_calls=1), "provider_5xx")
     llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.", failed)
