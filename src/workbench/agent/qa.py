@@ -4,7 +4,8 @@ Bounded: at most ``MAX_ROUNDS`` retrieval rounds and ``MAX_LLM_CALLS`` LLM calls
 One optional rewrite call gives a standalone query and its FR/AR/EN translations (each one a
 dense arm). A question that names a text ("décret exécutif n° 19-379") is searched in that text
 first, with the texts that amend it; the articles it names ("art. 16") are fetched by metadata
-and put first, with the amending articles that mention them. The answer
+and put first, with the amending articles that mention them. In a follow-up, the articles the
+previous answer cited are fetched the same way and kept in every round. The answer
 call sees whole articles; a ``NOT_FOUND`` after a filtered round earns one unfiltered round.
 The verifier then drops the claims their passages do not state (one call). The model only
 picks ``[S#]`` labels: ``render_legal`` writes the citations.
@@ -45,6 +46,8 @@ MAX_CONTEXT_PASSAGES = 12  # whole articles can add parts beyond the top 8 hits
 # full index (H4, dev split) every reranker miss was in the fused top 5: hit@5 0.93 vs 0.90.
 RESCUED_FUSED = 5
 MAX_RESCUED = 4
+# Articles of the previous answer kept in a follow-up's context: an answer rarely cites more.
+MAX_CARRIED_ARTICLES = 4
 
 EMPTY_REASON: dict[Language, str] = {
     "fr": "La question est vide : il n'y a rien à rechercher.",
@@ -145,6 +148,49 @@ def named_articles(question: str) -> tuple[str, ...]:
     return tuple(found)
 
 
+# One reference ``cite`` writes: "(Loi n° 23-12, art. 5 ; Décret exécutif n° 19-379, art. 3)".
+_REFERENCE_RE = re.compile(r"\(([^()]+)\)")
+_REFERENCE_SEPARATOR_RE = re.compile(r"\s[;؛]\s")
+
+
+def cited_articles(answer: str) -> list[tuple[tuple[str, ...], str]]:
+    """``(text_key candidates, article)`` of each "text, article" an answer's references name.
+
+    Reads only the parentheses ``cite`` writes from passage metadata, in either language, so a
+    follow-up can fetch what the previous answer cited. Like ``named_texts``, a search filter
+    only: the follow-up's citations still come from the passages it fetches.
+    """
+    found: dict[tuple[tuple[str, ...], str], None] = {}
+    for reference in _REFERENCE_RE.finditer(answer):
+        for item in _REFERENCE_SEPARATOR_RE.split(reference.group(1)):
+            keys = named_texts(item)
+            articles = named_articles(item)
+            if keys and len(articles) == 1:
+                found.setdefault((keys, articles[0]))
+    return list(found)
+
+
+async def _carried(
+    deps: AgentDeps, history: Sequence["_HistoryMessage"], language: Language
+) -> list[Passage]:
+    """The articles the last answer in ``history`` cited, every part, in its order.
+
+    Fetched in the follow-up's language, else in the other edition.
+    """
+    answer = next(
+        (m.content for m in reversed(history) if m.role == "assistant" and m.content.strip()),
+        "",
+    )
+    passages: dict[str, Passage] = {}
+    for keys, article in cited_articles(answer)[:MAX_CARRIED_ARTICLES]:
+        for lang in (language, None):
+            if found := await deps.retriever.lookup(keys, (article,), lang):
+                for p in found:
+                    passages.setdefault(p.passage_id, p)
+                break
+    return list(passages.values())
+
+
 def _arms(rewrite: QueryRewrite | None, question: str) -> list[tuple[str, Language | None]]:
     """Extra dense arms: the standalone query, then each translation in its own language."""
     if rewrite is None:
@@ -212,11 +258,15 @@ async def _search(
     round_no: int,
     trace: Trace,
     articles: tuple[str, ...] = (),
+    carried: Sequence[Passage] = (),
 ) -> list[Passage]:
     started = time.perf_counter()
     pinned: list[Passage] = []
     if where and articles:  # a named text and a named article: fetch it, don't search for it
         pinned = await _named_articles(deps, where.text_keys, articles, trace.language)
+    named = {p.passage_id for p in pinned}
+    kept = [p for p in carried if p.passage_id not in named]
+    pinned += kept  # what the previous answer cited: the follow-up is most likely about it
     fused = await deps.retriever.search(question, arms=arms, where=where)
     hits: list[PassageHit] = await deps.retriever.rerank(question, fused)
     seen = {p.passage_id for p in pinned}
@@ -228,8 +278,10 @@ async def _search(
     ]
     passages += rescued
     scope = f" in {', '.join(where.text_keys)} and its amendments" if where else ""
-    if pinned:
+    if len(pinned) > len(kept):
         scope += f", art. {', '.join(articles)} fetched"
+    if kept:
+        scope += f", {len(kept)} passage(s) of the previous answer kept"
     trace.add(
         "search",
         f"Search round {round_no}{scope}: {len(hits)} passages, {len(passages)} after expansion"
@@ -438,6 +490,7 @@ async def answer_question(
     articles = named_articles(question)
     if not articles and history and rewrite is not None:
         articles = named_articles(rewrite.query)
+    carried = await _carried(deps, history, language) if history else []
     scopes: list[PassageFilter | None] = (
         [PassageFilter(text_keys=keys, amending=True)] if keys else []
     )
@@ -445,7 +498,7 @@ async def answer_question(
 
     reason = NOT_FOUND_REASON[language]
     for round_no, where in enumerate(scopes[:MAX_ROUNDS], start=1):
-        passages = await _search(deps, question, arms, where, round_no, trace, articles)
+        passages = await _search(deps, question, arms, where, round_no, trace, articles, carried)
         if not passages:
             continue  # nothing in that scope: widen without spending a call
         if budget.left <= 0:
