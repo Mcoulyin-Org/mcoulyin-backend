@@ -215,7 +215,9 @@ async def test_a_failed_classification_still_searches_with_the_instruction(retri
     llm = ScriptedLLM("pas du JSON", first, check(finding(1, "satisfied", "C2")))
     record, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
     assert "failed" in trace.steps[1].title
-    assert trace.steps[2].detail["queries"] == ["Vérifie ce contrat de travail."]
+    queries = trace.steps[2].detail["queries"]
+    assert queries[-1] == "Vérifie ce contrat de travail."  # the instruction searches last
+    assert any("quarante-huit (48) mois" in q for q in queries)  # and each clause by its text
     assert not record.refused and trace.outcome == "answered"
 
 
@@ -285,6 +287,31 @@ def test_a_hit_brings_its_neighbouring_parts_not_its_whole_annex():
     assert [p.part for p in _around(parts, parts[5])] == [5, 4, 6]
     assert [p.part for p in _around(parts, parts[0])] == [0, 1, 2]
     assert _around(parts[:1], DEX3) == [DEX3]  # not among the parts: the hit alone
+
+
+async def test_article_passages_come_before_annex_parts_that_cannot_be_cited():
+    from types import SimpleNamespace
+
+    from workbench.agent.check import retrieve_rules
+    from workbench.legal.models import Trace
+    from workbench.retrieval.passages import PassageHit
+
+    annex = [
+        ART12BIS.model_copy(update={"passage_id": f"x.annex1.{i}", "article": None})
+        for i in range(30)
+    ]
+
+    class Retriever:
+        async def retrieve(self, query, top_n):
+            ranked = [*annex[: top_n - 1], DEX3]  # the citable article ranks last
+            return [PassageHit(p, 1.0, i) for i, p in enumerate(ranked)]
+
+        async def article(self, passage):
+            return [passage]
+
+    trace = Trace(task_id="d", task_kind="document", language="fr", model="test")
+    passages = await retrieve_rules(SimpleNamespace(retriever=Retriever()), ["q"], trace)
+    assert passages[0] == DEX3
 
 
 async def test_the_planned_queries_search_before_the_generic_instruction(retriever):

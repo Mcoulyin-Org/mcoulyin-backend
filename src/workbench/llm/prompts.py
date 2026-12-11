@@ -279,7 +279,8 @@ Reply with one JSON object and nothing else:
   "ar". Write at least two in French and two in Arabic. Focus on what the instruction asks.
   Name the specific legal status, regime, activity, institution or text the clauses mention
   (e.g. "auto-entrepreneur", "registre national", "label start-up", "marché public"), not just
-  the kind of contract: the rules are found under those terms."""
+  the kind of contract: the rules are found under those terms. Write them in the formal words a
+  statute uses for the procedure, act or institution, not in everyday wording."""
 )
 
 _REQUIREMENTS_SYSTEM = (
@@ -458,7 +459,8 @@ Reply with one JSON object and nothing else:
   in {language} (they are shown to the user as a list to complete).
 - queries: 4 to 6 short search queries for the obligations, mandatory clauses, limits and
   prohibitions that apply to this document, each with "language" "fr" or "ar"; at least two in
-  each language."""
+  each language. Name the specific legal status, regime, procedure or institution involved, in
+  the formal words a statute uses for it, not in everyday wording."""
 )
 
 _DRAFT_SYSTEM = (
