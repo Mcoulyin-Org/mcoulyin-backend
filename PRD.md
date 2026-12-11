@@ -26,6 +26,7 @@ claim is tied to **(text type + number, article)** from the Journal Officiel (JO
 - "A general LLM may read, translate, rewrite or write, but the legal content of an answer must come from the team's own collection."
 - Answers are judged against the JO as published up to **30 Nov 2026**.
 - Public repo under **MIT or Apache-2.0** when coding stops. Push the rebuild scripts, **not the PDFs**.
+- (2026-12-11, organizers) Questions about a pre-2020 law are answered only from texts inside the window (Q11). The jury would rather get our prebuilt index plus its setup steps than rebuild it (Q4).
 - README: names the run command, lists every model and paid API with rough cost, and includes a one-page approach note.
 - "An answer file that does not parse scores zero."
 - Fictional documents only. No real personal data.
@@ -43,7 +44,7 @@ claim is tied to **(text type + number, article)** from the Journal Officiel (JO
 | Innovation | 10 | Pres | FR↔AR side-by-side article view, amendment trail ("modified by …"), plain-language summary on top of the grounded answer |
 | Method and evidence | 10 | Tech | §6 eval set + numbers in the README approach note |
 | Code quality and README | 10 | Tech | Reused, tested codebase; `make check`; reproducible run |
-| Final deliverables | 30 | Pres | **Not specified yet** ("another announcement"). See Open Questions |
+| Final deliverables | 30 | Pres | (2026-12-11 announcement) A PDF (Problem Scoping, Existing Solutions, What's New, Impact Model, Let's Launch), a demo video (hacker guide), an 8-min pitch (5 min talk + 3 min questions; P4 owns it and names the speaker, run-through Sat 10:00). Every deliverable publicly accessible. Due Sat 12:00, no delay. The team lead submits, once |
 | **Bonus: AI gateway** | +10 | Tech | FR-10: one setting switches provider + model, hosted + local (Ollama), both shown in the README |
 
 > 100 of 210 pts (answers 45 + citations 15 + agentic 40) are scored on an unseen task file. A
@@ -164,10 +165,22 @@ Priority: **P0** = without it we score ~0 on a rubric line. **P1** = needed for 
   the French twin, OCR agreement. `make build` (`scripts/jo_build.py`) → `data/passages/build_report.md`:
   passages per edition, pages recovered by OCR, sommaire entries not matched to a text (FR-2), twin linkage.
 - `make corpus` = scrape → parse → chunk → index. `data/` (PDFs, JSONL) is gitignored.
+- (2026-12-11, Q4) The jury gets the prebuilt index the way we already share it between laptops
+  (releases `h4-corpus-bge-m3`, `h4.1-corpus-amounts`): a GitHub Release with `passages_full.tar.gz`,
+  the bge-m3 `.npy` vectors tar and `SHA256SUMS`. No PDFs, nothing committed to git, each asset well
+  under the 2 GiB cap (h4.1: 40 MB + 377 MB). No Qdrant `.snapshot`: it only restores into a running
+  server, and the cached vectors already make loading take ~2–3 min on CPU.
+  `make fetch-index` (planned, P3) downloads the release named in the Makefile, checks
+  `SHA256SUMS`, extracts into `data/`, starts the compose Qdrant with 6333 published on localhost
+  (the setup dry run #1 used), and loads it with `jo_index.py --from-cache --qdrant-url
+  http://localhost:6333`. The README run path is `make models && make fetch-index && ./run
+  tasks.json answers.json`. `make corpus` stays the full rebuild. P1 cuts the final release right
+  after the freeze.
 
 **Acceptance:**
 - [ ] A fresh clone + `make corpus` rebuilds the same manifest (same sha256 set) and the same passage IDs.
 - [ ] The report shows, for every year 2020–2026, FR count = AR count, or lists the exact missing issues.
+- [ ] A fresh clone + `make models && make fetch-index` checks the sums and loads the release, the collection's passage IDs match `data/passages`, and `./run samples.json` gives a file `validate_answers.py` accepts.
 - [ ] No file dated after 2026-11-30 and none before 2020-01-01 in the index.
 - [ ] Re-running the scraper downloads 0 new files (idempotent).
 
@@ -503,7 +516,7 @@ Mirror the `samples.json` question styles as soon as we get it at kickoff.
 | Wrong text boundaries / article numbers | Citations score depends on it | Sommaire cross-check, golden tests on 5 issues, report of anomalies (article numbers going backwards, duplicates). |
 | Amended articles answered with the old wording | Judged against the JO "as published up to 30 Nov 2026" | `amends` metadata, retrieval pulls the amending text, the prompt says to prefer the latest. Test slice of 10. |
 | Questions about codes from before 2020 (only their amendments are in scope) | The base text is not in our collection | Answer from the 2020+ amending text if it states the rule, else refuse (FR-5.2). Explain this in the approach note. |
-| Reproducibility re-run by the jury | They need our index, which takes hours to rebuild | Ship `make corpus`. Ask whether we may publish a prebuilt index/vector snapshot (Q4). Temperature 0, log the models. |
+| Reproducibility re-run by the jury | They need our index, which takes hours to rebuild | Prebuilt index as a GitHub Release (same format as h4.1) + `make fetch-index` (Q4 answered: preferred by the jury). `make corpus` stays for a full rebuild. Temperature 0, log the models. |
 | Reranker truncates long articles (512 tokens) | mmarco limit | Articles split into parts at ~400 tokens. Article expansion happens after reranking. |
 | joradp.dz slow or blocking scrapers during the event | Shared site, 100+ teams | Start downloading at kickoff, throttle, resume. Share nothing outside the team (PDFs aren't pushed). |
 | Licensing of the reused code | The imported code had no LICENSE | Everyone who wrote it must agree to Apache-2.0 before the repo goes public (Q1). |
@@ -582,8 +595,11 @@ Branches: `p1/…`, `p2/…` → `main` via small PRs. `make check` green before
 | Sat 04:00 | **Dry run #2** with the exact run-day keys and laptop | P3 |
 | **Sat 08:00** | **Feature freeze** | all |
 | Sat 08:00–10:00 | Test-set numbers, README (models, costs, run command, gateway), approach note | P3, P4 |
-| Sat 10:00 | Demo rehearsal (FR + AR, each flow, open a passage ID live) | P4 + all |
-| Sat 11:30 | Final push, repo public, tag `v1.0`. Fresh-clone check of `./run` | P3 |
+| Sat 08:00–09:00 | Final index release cut and uploaded (same format as h4.1) | P1 |
+| Sat 10:00 | Demo rehearsal (FR + AR, each flow, open a passage ID live) and a timed 5-min pitch run-through | P4 + all |
+| Sat 10:30 | Final push, both repos public, tag `v1.0`. Fresh-clone check of `make models && make fetch-index && ./run samples.json` + `validate_answers.py`, done by 11:15 | P3 |
+| Sat 11:15 | PDF and demo video public | P4 |
+| Sat 11:30 | The team lead submits the form once every link (repos, release, PDF, video) opens from a logged-out browser. One submission, no resubmit | team lead |
 | **Sat 12:00** | **Coding stops.** Task file arrives → run → validate → send within 45 min | P3 (runs), P2 (watches traces) |
 
 ---
@@ -606,13 +622,14 @@ Branches: `p1/…`, `p2/…` → `main` via small PRs. `make check` green before
 | # | Question | Why it matters | Our default if no answer |
 |---|---|---|---|
 | Q1 | May we build on pre-existing code that team members wrote before the event? | Fairness rules | Disclose it in the README. All its authors relicense under Apache-2.0 |
-| Q2 | Are the "Final deliverables" (30 pts) known? Slides, video, deployed URL? | 30 pts with no spec | Prepare slides + a 2-min screen recording |
+| Q2 | Are the "Final deliverables" (30 pts) known? Slides, video, deployed URL? | 30 pts with no spec | **Answered 2026-12-11:** PDF (fixed outline) + demo video + 8-min pitch, all public, due Sat 12:00 (§1.1 rubric) |
 | Q3 | Exact format of `citations[].text` and `.article` in the key (`"Loi n° 23-12"` vs `"loi 23-12"`, `"5"` vs `"Art. 5"`)? Matched exactly or normalized? In the task's language, or either? | 15 pts | `"Décret exécutif n° 19-379"` / `"5"`, in the task's language |
-| Q4 | May we publish a prebuilt index/vector snapshot (not PDFs) for the reproducibility re-run? | Rebuild takes hours | Scripts only + a snapshot on request |
+| Q4 | May we publish a prebuilt index/vector snapshot (not PDFs) for the reproducibility re-run? | Rebuild takes hours | **Answered 2026-12-11:** preferably yes, with setup steps. A GitHub Release like h4.1 + `make fetch-index` (FR-1) |
 | Q5 | Is the passage ID format free? Must an ID resolve to something the jury can open without our app? | Source checks | Our format + `/passages/{id}` in the UI |
 | Q6 | Roughly how many tasks are in the final file, and what's the mix (questions / documents / briefs)? | Sizing workers and the 45-min budget | Plan for ~60 |
 | Q7 | Do "consolidated texts" include the 2020 Constitution as published in the JO? And are annexes/tables in scope? | Corpus boundaries | Include anything published in an issue of the window, as published |
 | Q8 | Supplements and special issues (e.g. finance law annexes, "numéros spéciaux"): part of "the issues"? | Completeness score | Include any PDF in the FTP year folders dated in the window |
 | Q9 | Does the jury's "model we did not choose" re-run use our keys or theirs? Hosted or local? | Gateway design | Any OpenAI-compatible endpoint via `LLM_MODEL` + `*_API_KEY` / `OLLAMA_BASE_URL` |
 | Q10 | Is a paid API tier allowed (just declared with its cost)? | Rate limits in the 45 min | Yes, declared in the README |
-| Q11 | Should a task that asks about pre-2020 law (only partly amended since) be refused or answered from the amendment? | Refusal policy | Answer from the in-window text if it states the rule, else refuse |
+| Q11 | Should a task that asks about pre-2020 law (only partly amended since) be refused or answered from the amendment? | Refusal policy | **Answered 2026-12-11:** only the window counts. Answer from the in-window text if it states the rule, else refuse. Never use the pre-2020 original |
+| Q12 | The announcement says to push our env file. Does that mean working API keys, or the settings without secrets? | Public repo = leaked keys within minutes | `.env` stays gitignored (`make env` writes real secrets into it). We commit `.env.submission` (P3): every run setting the jury needs (`LLM_MODEL`, `OPENAI_BASE_URL`, `QDRANT_URL`, `RUN_*`) with empty key fields; the README says `cp .env.submission .env` and paste a key. If the jury needs a working key: a dedicated low-cap key sent through the submission form, revoked after judging |

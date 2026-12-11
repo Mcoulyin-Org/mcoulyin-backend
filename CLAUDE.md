@@ -11,7 +11,7 @@ ones, in French and Arabic. Every claim is tied to (text type + number, article)
 Officiel 2020-01-01 → 2026-11-30, and the gazette page is one click away.
 
 - Challenge brief (source of truth): https://docs.google.com/document/d/1QVXERixbf5-IMP6ca8E7JXUKbsuP6ItEB8pVRlNzw6M
-- Coding stops **Sat 12 Dec 2026, 12:00**. **Feature freeze Sat 08:00.**
+- Coding stops **Sat 12 Dec 2026, 12:00**. **Feature freeze Sat 08:00.** The PDF, the demo video and the submission form (team lead only) are due by the same 12:00.
 - Then we get 45 minutes to run `./run tasks.json answers.json` on the unseen task file and send the result.
 
 ## Authorship and attribution (mandatory)
@@ -39,7 +39,7 @@ Officiel 2020-01-01 → 2026-11-30, and the gazette page is one click away.
 
 1. **One source:** only `www.joradp.dz`. No other site, dataset, legal database or model knowledge as legal content. The LLM may read, translate, rewrite or write. The law must come from our collection.
 2. **Time window:** issues dated 2020-01-01 → 2026-11-30 only. No consolidated texts.
-3. **Never commit PDFs, passages, vectors or indexes.** `data/` is gitignored. Push the scripts that rebuild it.
+3. **Never commit PDFs, passages, vectors or indexes.** `data/` is gitignored. Push the scripts that rebuild it. The prebuilt index (no PDFs) ships as a GitHub Release like `h4.1-corpus-amounts`, loaded by `make fetch-index` once that target exists (PRD Q4).
 4. **`answers.json` must always parse.** An unparseable file scores zero. Every task id appears exactly once, `refused: true` ⇒ `citations: []`. Don't change `AnswerRecord` or the runner's write path without P3's review.
 5. **Citations come from passage metadata, never from model text.** The model picks `[S#]` labels and the code writes `citation_text`, `article` and `passage_id`. Never let a prompt or parser accept a model-typed article number.
 6. **Fictional data only** in demos, test documents and fixtures. No real names, IDs or contracts.
@@ -86,6 +86,7 @@ Planned in the PRD. Mark a row as built when its target exists.
 uv sync --locked                      # install
 make check                            # uv lock --check, ruff check + format check, fast pytest
 make corpus                           # scrape → parse → chunk → index (hours, resumable)
+make fetch-index                      # planned (P3): download + load the prebuilt index release
 ./run tasks.json answers.json         # THE run command (named in the README)
 uv run python scripts/validate_answers.py answers.json
 uv run python -m eval.legal.run_retrieval --label <name>
@@ -104,7 +105,7 @@ make dev                              # API on http://localhost:8000 (the UI is 
 
 ## Shared resources (don't burn them)
 
-- **API keys** live in `.env` only, never in code, logs, commits or chat. Rotate one immediately if it leaks.
+- **API keys** live in `.env` only, never in code, logs, commits or chat. Rotate one immediately if it leaks. `.env` stays gitignored even for the submission: the jury gets `.env.submission`, with no secrets (PRD Q12).
 - LLM quota is shared by the team. Use the eval's record/replay mode for re-scoring, and don't run loops over the full test set without telling the team.
 - **joradp.dz:** ≤ 4 concurrent requests, resumable downloads. Download once, then share the PDFs over the local network, never via the repo.
 - The index takes hours to build. Never delete or reindex the shared collection without telling P1.
