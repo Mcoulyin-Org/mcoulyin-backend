@@ -26,7 +26,7 @@ from workbench.llm.prompts import (
     build_classify_prompt,
     build_requirements_prompt,
 )
-from workbench.retrieval.passages import PassageHit
+from workbench.retrieval.passages import PassageFilter, PassageHit
 
 log = structlog.get_logger(__name__)
 
@@ -301,20 +301,30 @@ async def _classify(
 
 
 async def retrieve_rules(
-    deps: AgentDeps, queries: list[str], trace: Trace, limit: int = MAX_PASSAGES
+    deps: AgentDeps,
+    queries: list[str],
+    trace: Trace,
+    limit: int = MAX_PASSAGES,
+    *,
+    within: tuple[str, ...] = (),
+    have: list[Passage] | None = None,
+    top_n: int = PER_QUERY_TOP_N,
 ) -> list[Passage]:
     """The rules for a document or a brief: the hits of every query, taken in turns.
 
-    ``queries[0]`` is the user's instruction, often generic ("Vérifie la conformité de ce
-    contrat"): it searches last, so the planned queries come first. Hits are taken one per
-    query in turn, and each brings at most ``MAX_PARTS_PER_HIT`` parts of its article (the hit
-    and its neighbours), so no single query or long annex fills the context.
+    ``queries[0]`` is the user's instruction or the brief, often generic ("Vérifie la
+    conformité de ce contrat"): it searches last, so the planned queries come first. Hits are
+    taken one per query in turn, and each brings at most ``MAX_PARTS_PER_HIT`` parts of its
+    article (the hit and its neighbours), so no single query or long annex fills the context.
+    ``within`` restricts the search to those texts and the texts amending them. Passages in
+    ``have`` are not taken again, and only the new ones are returned.
     """
     started = time.perf_counter()
     ordered = [*queries[1:], *queries[:1]] if len(queries) > 1 else list(queries)
-    per_query = [await deps.retriever.retrieve(q, top_n=PER_QUERY_TOP_N) for q in ordered]
+    scope = {"where": PassageFilter(text_keys=within, amending=True)} if within else {}
+    per_query = [await deps.retriever.retrieve(q, top_n=top_n, **scope) for q in ordered]
     hits: dict[str, PassageHit] = {}
-    for rank in range(PER_QUERY_TOP_N):
+    for rank in range(top_n):
         for found in per_query:
             if rank < len(found):
                 hits.setdefault(found[rank].passage.passage_id, found[rank])
@@ -322,7 +332,7 @@ async def retrieve_rules(
     # (a model cahier des charges) otherwise fills the context and leaves nothing to cite
     ordered_hits = sorted(hits.values(), key=lambda h: h.passage.article is None)
     passages: list[Passage] = []
-    seen: set[str] = set()
+    seen = {p.passage_id for p in have or []}
     for hit in ordered_hits:
         if len(passages) >= limit:
             break
@@ -330,10 +340,14 @@ async def retrieve_rules(
             if part.passage_id not in seen and len(passages) < limit:
                 seen.add(part.passage_id)
                 passages.append(part)
+    detail: dict = {"queries": ordered, "hits": list(hits)}
+    if within:
+        detail["filter"] = list(within)
     trace.add(
         "search",
-        f"Search the rules: {len(queries)} queries, {len(passages)} passages",
-        detail={"queries": ordered, "hits": list(hits)},
+        f"Search {'in ' + ', '.join(within) if within else 'the rules'}: {len(queries)} queries, "
+        f"{len(passages)} passages",
+        detail=detail,
         passages=[p.passage_id for p in passages],
         duration_ms=_ms(started),
     )

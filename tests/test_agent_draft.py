@@ -111,8 +111,15 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
         ARRETE.passage_id,
     ]
     kinds = [s.kind for s in trace.steps]
-    assert kinds == ["plan", "search", "plan", "draft", "check", "draft", "verify", "answer"]
+    assert kinds == [
+        *("plan", "search", "search", "plan"),
+        *("draft", "check", "draft", "verify", "answer"),
+    ]
     assert trace.llm_calls == 6 and trace.outcome == "answered"
+    first, governing = trace.steps[1], trace.steps[2]
+    assert first.detail["queries"][-1] == BRIEF.brief  # the brief searches, not the instruction
+    assert governing.detail["filter"] == ["loi-25-9001"]  # most citable passages come from it
+    assert not set(first.passages) & set(governing.passages)
 
     ready = trace.steps[-1].detail  # what the UI shows, in parts
     assert (
