@@ -19,8 +19,16 @@ from workbench.agent.budget import Budget
 from workbench.agent.deps import AgentDeps, Generator
 from workbench.agent.language import script_language
 from workbench.agent.verify import verify_reply
-from workbench.answer import LegalAnswer, render_legal
-from workbench.legal.models import TYPE_CODES, AnswerRecord, Language, Passage, Task, Trace
+from workbench.answer import LegalAnswer, cite, cited_labels, render_legal
+from workbench.legal.models import (
+    TYPE_CODES,
+    AnswerRecord,
+    Citation,
+    Language,
+    Passage,
+    Task,
+    Trace,
+)
 from workbench.llm.client import GenerationResult
 from workbench.llm.prompts import build_qa_prompt
 from workbench.llm.rewrite import QueryRewrite
@@ -31,6 +39,10 @@ log = structlog.get_logger(__name__)
 MAX_ROUNDS = 3
 MAX_LLM_CALLS = 5
 MAX_CONTEXT_PASSAGES = 12  # whole articles can add parts beyond the top 8 hits
+# Fused candidates the reranker left out, still shown (as is, after the reranked ones). On the
+# full index (H4, dev split) every reranker miss was in the fused top 5: hit@5 0.93 vs 0.90.
+RESCUED_FUSED = 5
+MAX_RESCUED = 4
 
 EMPTY_REASON: dict[Language, str] = {
     "fr": "La question est vide : il n'y a rien à rechercher.",
@@ -194,27 +206,130 @@ async def _search(
     pinned: list[Passage] = []
     if where and articles:  # a named text and a named article: fetch it, don't search for it
         pinned = await _named_articles(deps, where.text_keys, articles, trace.language)
-    hits: list[PassageHit] = await deps.retriever.retrieve(question, arms=arms, where=where)
+    fused = await deps.retriever.search(question, arms=arms, where=where)
+    hits: list[PassageHit] = await deps.retriever.rerank(question, fused)
     seen = {p.passage_id for p in pinned}
     searched = [p for p in await deps.retriever.expand(hits) if p.passage_id not in seen]
     passages = (pinned + searched)[:MAX_CONTEXT_PASSAGES]
+    shown = {p.passage_id for p in passages}
+    rescued = [h.passage for h in fused[:RESCUED_FUSED] if h.passage.passage_id not in shown][
+        :MAX_RESCUED
+    ]
+    passages += rescued
     scope = f" in {', '.join(where.text_keys)} and its amendments" if where else ""
     if pinned:
         scope += f", art. {', '.join(articles)} fetched"
     trace.add(
         "search",
-        f"Search round {round_no}{scope}: {len(hits)} passages, {len(passages)} after expansion",
+        f"Search round {round_no}{scope}: {len(hits)} passages, {len(passages)} after expansion"
+        + (f" ({len(rescued)} kept from before reranking)" if rescued else ""),
         detail={
             "query": question,
             "arms": [{"text": t, "language": lang} for t, lang in arms],
             "filter": list(where.text_keys) if where else [],
             "pinned": [p.passage_id for p in pinned],
             "hits": [{"id": h.passage.passage_id, "score": round(h.score, 4)} for h in hits],
+            "rescued": [p.passage_id for p in rescued],
         },
         passages=[p.passage_id for p in passages],
         duration_ms=_ms(started),
     )
     return passages
+
+
+# The new wording of an amended article opens with its quoted heading: « Art. 16. — …,
+# “المادّة 16: … (digits may be Arabic-Indic).
+_QUOTED_HEADING = re.compile(
+    r"[«“\"]\s*(?:Art\.?|Article|المادّة|المادة)\s*([0-9\u0660-\u0669]{1,4}(?:\s*(?:bis|مكرر))?)",
+    re.IGNORECASE,
+)
+_ARABIC_INDIC = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _headings(text: str) -> list[str]:
+    return [
+        re.sub(r"\s*(?:bis|مكرر)$", " bis", m.group(1).translate(_ARABIC_INDIC), flags=re.I)
+        for m in _QUOTED_HEADING.finditer(text)
+    ]
+
+
+async def _rewritten(deps: AgentDeps, amending: Passage) -> set[str]:
+    """The article numbers whose new wording this part of an amending article holds.
+
+    A part continues the last heading of the parts before it, and holds every heading it
+    contains. Without any quoted heading ("l'article 5 … est modifié : …"), the one article
+    its text names, if it names exactly one.
+    """
+    parts = await deps.retriever.article(amending)
+    carried: list[str] = []
+    for part in parts:
+        if part.part >= amending.part:
+            break
+        carried = _headings(part.text)[-1:] or carried
+    own = _headings(amending.text)
+    if own or carried:
+        return set(carried + own)
+    if any(_headings(part.text) for part in parts):
+        return set()
+    named = set(named_articles(amending.text)) - {amending.article}  # "Art. 3. — L'article 5 …"
+    return named if len(named) == 1 else set()
+
+
+async def with_amended_articles(
+    deps: AgentDeps,
+    question: str,
+    rendered: LegalAnswer,
+    passages: list[Passage],
+    language: Language,
+    twins: dict[str, Passage],
+    *,
+    rejected: set[str] | frozenset[str] = frozenset(),
+) -> tuple[list[Citation], list[str]]:
+    """The answer's citations and passage IDs, plus the article its amending passages amend.
+
+    An answer that gives a rule as amended often cites only the amending text ("Décret exécutif
+    n° 21-196, art. 2") while the question is about the article it changes ("article 16 du
+    décret 19-379"). That article is cited too when its original is in the context: the one
+    the question names, else the best-ranked one the cited part rewrites. From metadata and
+    the gazette's own headings, never from model text. An article in ``rejected`` (the answer
+    cited it, the verifier dropped that claim) is not brought back.
+    """
+    by_id = {p.passage_id: p for p in passages}
+    asked = set(named_articles(question))
+    cited = list(rendered.passages)
+    citations = list(rendered.citations)
+    have = {(c.text, c.article) for c in citations}
+    refused = {(by_id[r].text_key, by_id[r].article) for r in rejected if r in by_id}
+    for passage_id in rendered.passages:
+        amending = by_id.get(passage_id)
+        if amending is None or not amending.amends:
+            continue
+        rewritten = await _rewritten(deps, amending)
+        originals = [  # context order: best-ranked first
+            o
+            for o in passages
+            if o.text_key in amending.amends
+            and o.article in rewritten
+            and o.passage_id != passage_id
+            and (o.text_key, o.article) not in refused
+        ]
+        if asked & rewritten:
+            originals = [o for o in originals if o.article in asked]
+        if not originals:
+            continue
+        original = originals[0]
+        if any(
+            by_id[i].text_key == original.text_key and by_id[i].article == original.article
+            for i in cited
+            if i in by_id
+        ):
+            continue  # already cited, maybe in the other edition
+        for citation in cite([original], language, twins)[1]:
+            if (citation.text, citation.article) not in have:
+                have.add((citation.text, citation.article))
+                citations.append(citation)
+        cited.append(original.passage_id)
+    return citations, cited
 
 
 async def _named_articles(
@@ -351,13 +466,30 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
             rendered = await _verify(deps, result.text or "", passages, twins, trace, budget)
             if not rendered.citations:
                 continue  # no cited claim held up: widen if a round is left, else refuse
+        raw = {passages[n - 1].passage_id for n in cited_labels(result.text or "", len(passages))}
+        citations, cited = await with_amended_articles(
+            deps,
+            question,
+            rendered,
+            passages,
+            language,
+            twins,
+            rejected=raw - set(rendered.passages),
+        )
+        if len(cited) > len(rendered.passages):
+            trace.add(
+                "answer",
+                f"Cite the amended article(s) too: {len(cited) - len(rendered.passages)} added",
+                detail={"citations": [c.model_dump() for c in citations]},
+                passages=cited[len(rendered.passages) :],
+            )
         trace.outcome = "answered"
         return AnswerRecord(
             id=task.id,
             answer=rendered.answer,
             refused=False,
-            citations=rendered.citations,
-            passages=rendered.passages,
+            citations=citations,
+            passages=cited,
         )
     trace.outcome = "refused"
     return AnswerRecord.refusal(task.id, reason)
