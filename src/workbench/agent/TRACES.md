@@ -4,7 +4,12 @@
 what is in the `Trace`, so the UI can show each step and the result without reading the agents.
 The models are in `src/workbench/legal/models.py` (frozen). Everything below is in the `detail`
 dicts, which are not frozen: P2 keeps this note in step with the code, and the tests in
-`tests/test_agent_{qa,check,draft}.py` pin the shapes.
+`tests/test_agent_{qa,check,draft}.py` pin the shapes. `tests/test_agent_trace_contract.py`
+pins every check and draft step's exact `detail` keys.
+
+**Stable from H6 (Fri 16:00) to the end:** no key in the tables below is renamed or removed. A
+new key may be added; the UI ignores keys it doesn't know. Step titles are for display only:
+don't parse them, the counts are in `detail`.
 
 ## Where to read what
 
@@ -71,9 +76,9 @@ requirements) → `verify` → **`answer`**.
 | `read` "Read d01_cdd.txt: 5 clause(s)[ (cut: too long)]" | `file`, `clauses` (`[{id: "C1", title, page}]`), `cut` |
 | `plan` "Classify: …" | `doc_type`, `domain`, `queries`, `error` |
 | `search` "Search the rules: …" | `queries`, `hits` |
-| `plan` "Checklist: N requirement(s)" | `requirements` (`[{id, text, passages}]`), `error` |
-| `check` "Check N requirement(s): …" | `findings` (`[{requirement, status, clause, quote, issue, fix}]`, before the verifier), `not_judged`, `error` |
-| `verify` "Verify: dropped N of M finding(s)" | `dropped` (rule texts), `dropped_requirements` (ids), `error` |
+| `plan` "Checklist: N requirement(s)" | `requirements` (`[{id, text, kind, passages}]`; `kind` is `content`, a clause the document should hold, or `duty`, an act of a party outside the document), `error` |
+| `check` "Check N requirement(s): …" | `findings` (`[{requirement, status, clause, quote, issue, fix}]`, before the verifier; `clause` is the clause id or `null`), `not_judged` (requirement ids), `duties_not_missing` (ids of `duty` requirements the model called missing: dropped, a document can't lack a party's act), `error` |
+| `verify` "Verify: dropped N of M finding(s)" | `dropped` (rule texts), `dropped_requirements` (ids), `error`. M counts the issues before they are merged (see below), so it can exceed the report's issue count |
 | **`answer`** "Report: N issue(s), M requirement(s) met" | `doc_type`, `cut`, `findings`: see below |
 
 `answer.detail.findings` is the table to show: verified and joined, issues first and then the
@@ -94,6 +99,9 @@ requirements met, in the report's order (a real one, from the fictional fixture 
 ```
 
 - `status`: `contradicted` (non-compliant), `missing` (the document lacks it), `satisfied`.
+- One clause flagged twice under the same text is **one** finding: it cites the articles of both,
+  and its `issue` and `fix` hold both sentences when they differ. Two different texts (a law and
+  its decree) can still each flag the same clause.
 - `clause` is `null` for a missing clause. `page` is `null` for text documents.
 - `passages` may hold both editions of an article (FR `f…` and AR `a…`): open the one in
   `Trace.language`.
@@ -104,7 +112,7 @@ requirements met, in the report's order (a real one, from the fictional fixture 
 
 ## Drafting (`kind: "brief"`)
 
-Steps: `plan` (brief) → `search` → `plan` (checklist) → `draft` → `check` (self-check) →
+Steps: `plan` (brief) → `search` → `plan` (checklist) → `draft` → `check` (self-check, one per batch of requirements) →
 [`draft` (revision)] → `verify` → **`answer`**.
 
 | Step | `detail` |
