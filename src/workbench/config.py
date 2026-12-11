@@ -102,6 +102,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_model: str = ""
     ollama_timeout_s: int = Field(default=120, gt=0)
+    # "" = send nothing (a model without thinking may reject the field). "none" stops gemma4's
+    # hidden thinking: one call 571 -> 104 tokens, 32.5 -> 5.9 s on gemma4:e4b (2026-12-11).
+    ollama_reasoning_effort: str = ""
     # Generic OpenAI-compatible provider (e.g. LLM_MODEL=openai/<model> with OPENAI_BASE_URL).
     openai_api_key: str | None = None
     openai_api_keys: str = ""

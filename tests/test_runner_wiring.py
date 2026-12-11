@@ -45,6 +45,26 @@ async def test_configured_agents_degrades_safely_without_credentials(tmp_path: P
     assert validate_answers_file(answers, tasks_path=tasks).ok
 
 
+async def test_runner_qdrant_timeout_reaches_the_retriever(monkeypatch, tmp_path: Path):
+    import workbench.runner.bootstrap as bootstrap
+
+    seen: dict[str, float] = {}
+
+    async def fake_build_retriever(**kwargs):
+        seen["timeout"] = kwargs["qdrant_timeout_s"]
+        return None  # no retriever: the run degrades, which is all this test needs
+
+    monkeypatch.setattr(bootstrap, "_build_retriever", fake_build_retriever)
+    monkeypatch.setenv("RUN_QDRANT_TIMEOUT_S", "30")
+    settings = Settings(data_dir=tmp_path, llm_model="ollama/qwen3:8b")
+
+    async with configured_agents(app_settings=settings) as ready:
+        assert ready is False
+
+    assert seen["timeout"] == 30.0
+    assert RunnerSettings.model_fields["qdrant_timeout_s"].default == 5.0
+
+
 async def test_recording_gateway_records_then_replays_with_zero_live_calls(tmp_path: Path):
     store = tmp_path / "recordings"
 

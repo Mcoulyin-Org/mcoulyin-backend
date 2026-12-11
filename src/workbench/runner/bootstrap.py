@@ -173,6 +173,7 @@ async def _build_retriever(
     passages_path: Path | None,
     qdrant_url: str | None,
     qdrant_path: Path | None = None,
+    qdrant_timeout_s: float = 5.0,
 ) -> PassageRetriever | None:
     from qdrant_client import AsyncQdrantClient
 
@@ -201,7 +202,7 @@ async def _build_retriever(
             return None
     else:
         url = qdrant_url or app_settings.qdrant_url
-        client = AsyncQdrantClient(url=url, timeout=5, check_compatibility=False)
+        client = AsyncQdrantClient(url=url, timeout=qdrant_timeout_s, check_compatibility=False)
         if not await client.collection_exists(collection):
             await client.close()
             log.warning("runner_collection_missing", url=url, collection=collection)
@@ -309,6 +310,7 @@ async def configured_agents(
                 passages_path=passages_path,
                 qdrant_url=qdrant_url,
                 qdrant_path=qdrant_path if qdrant_path is not None else run_cfg.qdrant_path,
+                qdrant_timeout_s=run_cfg.qdrant_timeout_s,
             )
     except Exception as exc:
         log.warning("runner_retriever_unavailable", error_type=type(exc).__name__)

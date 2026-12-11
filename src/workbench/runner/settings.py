@@ -22,6 +22,9 @@ class RunnerSettings(BaseSettings):
     passages_collection: str = "jo_passages"
     # Optional local on-disk Qdrant directory for Docker-free runs (PRD §2.1).
     qdrant_path: Path | None = None
+    # Per-request Qdrant timeout. The first searches on a cold on-disk index, or 8 workers
+    # searching at once, took over 5 s and refused the question (7 of 49 dev questions, 2026-12-11).
+    qdrant_timeout_s: float = Field(default=5.0, gt=0)
     # Run the claim verifier on every cited answer (disable for A/B evals).
     verify: bool = True
     # Display name for the run report; shared with the API and UI.
