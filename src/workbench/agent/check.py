@@ -146,7 +146,10 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
     flagged = [f for f in findings if f.status != "satisfied"]
     satisfied = [f for f in findings if f.status == "satisfied"]
     if not flagged and not satisfied:
-        raise Refuse("unavailable", "fallback")
+        # The model judged every rule but none applies: our texts can't check this document.
+        # Only a check that never got a reply means the service is down.
+        judged = any(s.kind == "check" and not s.detail.get("error") for s in trace.steps)
+        raise Refuse("no_rules") if judged else Refuse("unavailable", "fallback")
     lines = [
         (words["header"] if flagged else words["clean"]).format(
             doc_type=doc_type or "—", count=len(flagged)
