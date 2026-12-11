@@ -21,8 +21,12 @@ services:
       - qdrant
     ports:
       - "8000:8000"
+    environment:
+      GAZETTE_PDF_DIR: /data/pdf  # the mount below; on the host the default data/pdf applies
     volumes:
       - app_data:/data
+      # The gazette PDFs from scripts/jo_scrape.py, read-only, for the passage panel's PDF view
+      - ./data/pdf:/data/pdf:ro
 
 volumes:
   qdrant_storage:

@@ -23,6 +23,7 @@ env: ## Create .env with fresh secrets (never overwrites)
 	@scripts/init_env.sh
 
 up: ## Build and start the API + Qdrant containers
+	mkdir -p data/pdf  # else Docker creates the mount source as root on a fresh clone
 	docker compose up -d --build
 
 down: ## Stop the containers (data kept)
