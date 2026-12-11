@@ -162,7 +162,8 @@ async def verify_reply(
     """Check every labelled claim of ``reply`` against its passages in one call.
 
     ``passages[0]`` is ``[S1]``, as in the answer prompt. A claim the verdict leaves out is
-    kept. The removed claim keeps any label it carried for the claim before it. ``drafting``:
+    kept. A label written after a claim's full stop goes with that claim, never to the next
+    one, so no kept sentence cites a rejected claim's passage. ``drafting``:
     ``reply`` is a draft, whose sentences apply the law to the parties' own terms.
     """
     claims = split_claims(reply, len(passages))
@@ -180,9 +181,12 @@ async def verify_reply(
     drop = {i for i in labelled if verdicts.supported[i] is False}
     kept = []
     for i, claim in enumerate(claims):
+        # A claim's leading labels belong to the claim before it ("… dix ans. [S1] Six …"):
+        # they go when that claim goes, whatever happens to this one.
+        leading = _LEADING_LABELS.match(claim.text)
         if i not in drop:
-            kept.append(claim.text)
-        elif leading := _LEADING_LABELS.match(claim.text):  # labels of the claim before it
+            kept.append(claim.text[leading.end() :] if leading and i - 1 in drop else claim.text)
+        elif leading and i - 1 not in drop:
             kept.append(leading.group(0))
     return Verification(
         reply="".join(kept).strip(),

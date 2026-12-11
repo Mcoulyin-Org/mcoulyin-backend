@@ -508,12 +508,7 @@ async def _verify(
     checked = await verify_reply(
         reply, passages, lambda system, user: budget.call(deps.generator, system, user)
     )
-    if not checked.error and checked.checked and not checked.kept_any:
-        # Every cited claim was dropped. What is left (an intro, a label written after the
-        # full stop) would render as a bare reference to the rejected claim's article.
-        rendered = render_legal("", passages, trace.language, twins)
-    else:
-        rendered = render_legal(checked.reply, passages, trace.language, twins)
+    rendered = render_legal(checked.reply, passages, trace.language, twins)
     if checked.error:
         title = f"Verify: skipped ({checked.error}), answer kept"
     elif checked.dropped:
