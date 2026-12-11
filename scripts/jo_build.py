@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import sys
 import time
 from collections import Counter
@@ -201,32 +202,80 @@ def _passage(
 
 
 def link_twins(fr: list[dict], ar: list[dict]) -> int:
-    """Set twin_id on pieces present in both editions (same text_key, piece, part).
+    """Set twin_id on pieces present in both editions of one issue; returns French linked.
 
-    Parts can differ (Arabic and French split at different lengths): then part 0 of the other
-    edition's piece is the twin.
+    1. Texts pair by text_key. A text whose key is in one edition only pairs with an unpaired
+       text of the other edition that has the same text_number, else the same text_date, in
+       page order (the editions disagree on a type, "Décision" vs "قرار", or one reader missed
+       the number: ``dec-20240213-1`` ↔ ``arr-20240213-1``).
+    2. Pieces of a text pair by piece key (art5, annex1, pre, body). When a kind (articles,
+       annexes) is left with as many unpaired pieces on both sides, they pair in order.
+    3. Parts pair by number; when the other piece has fewer parts, its part 0 is the twin.
     """
-
-    def index(passages: list[dict]) -> dict[tuple, dict]:
-        return {_twin_key(p["passage_id"]): p for p in passages}
-
-    fi, ai = index(fr), index(ar)
+    f_texts, a_texts = _texts(fr), _texts(ar)
     linked = 0
-    for k, p in fi.items():
-        other = ai.get(k) or ai.get((*k[:2], "0"))
-        if other:
-            p["twin_id"] = other["passage_id"]
-            linked += 1
-    for k, p in ai.items():
-        other = fi.get(k) or fi.get((*k[:2], "0"))
-        if other:
-            p["twin_id"] = other["passage_id"]
+    for fk, ak in _pair_texts(f_texts, a_texts):
+        for f_piece, a_piece in _pair_pieces(f_texts[fk]["pieces"], a_texts[ak]["pieces"]):
+            for p in f_piece:
+                other = _part(a_piece, p)
+                p["twin_id"] = other["passage_id"]
+                linked += 1
+            for p in a_piece:
+                p["twin_id"] = _part(f_piece, p)["passage_id"]
     return linked
 
 
-def _twin_key(passage_id: str) -> tuple[str, str, str]:
-    _, text_key, piece, part = passage_id.split(".")
-    return text_key, piece, part
+def _texts(passages: list[dict]) -> dict[str, dict]:
+    """text_key -> {number, date, page, pieces: {piece_key: [parts in order]}}, in page order."""
+    out: dict[str, dict] = {}
+    for p in passages:
+        _, text_key, piece, _part_no = p["passage_id"].split(".")
+        t = out.setdefault(
+            text_key,
+            {"number": p["text_number"], "date": p["text_date"], "page": p["page_start"],
+             "pieces": {}},
+        )  # fmt: skip
+        t["page"] = min(t["page"], p["page_start"])
+        t["pieces"].setdefault(piece, []).append(p)
+    return dict(sorted(out.items(), key=lambda kv: kv[1]["page"]))
+
+
+def _pair_texts(f_texts: dict[str, dict], a_texts: dict[str, dict]) -> list[tuple[str, str]]:
+    pairs = [(k, k) for k in f_texts if k in a_texts]
+    f_left = [k for k in f_texts if k not in a_texts]
+    a_left = [k for k in a_texts if k not in f_texts]
+    for field_name in ("number", "date"):
+        for fk in list(f_left):
+            value = f_texts[fk][field_name]
+            ak = next((k for k in a_left if value and a_texts[k][field_name] == value), None)
+            if ak:
+                pairs.append((fk, ak))
+                f_left.remove(fk)
+                a_left.remove(ak)
+    return pairs
+
+
+_PIECE_KIND = re.compile(r"^(art|annex)")
+
+
+def _pair_pieces(f_pieces: dict, a_pieces: dict) -> list[tuple[list[dict], list[dict]]]:
+    pairs = [(f_pieces[k], a_pieces[k]) for k in f_pieces if k in a_pieces]
+    for kind in ("art", "annex"):
+        f_left = [k for k in f_pieces if k not in a_pieces and _kind(k) == kind]
+        a_left = [k for k in a_pieces if k not in f_pieces and _kind(k) == kind]
+        if f_left and len(f_left) == len(a_left):
+            pairs += [(f_pieces[f], a_pieces[a]) for f, a in zip(f_left, a_left, strict=True)]
+    return pairs
+
+
+def _kind(piece_key: str) -> str:
+    m = _PIECE_KIND.match(piece_key)
+    return m.group(1) if m else piece_key
+
+
+def _part(parts: list[dict], p: dict) -> dict:
+    by_number = {q["part"]: q for q in parts}
+    return by_number.get(p["part"]) or by_number.get(0) or parts[0]
 
 
 def pick_sample(rows: list[dict], n: int) -> list[tuple[int, int]]:

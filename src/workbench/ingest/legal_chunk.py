@@ -827,10 +827,49 @@ def text_keys(texts: list[Text], language: str) -> list[tuple[str, int | None]]:
     return out
 
 
+# "autre" texts named by their heading's first word, so a Bank of Algeria règlement reads
+# "Règlement n° 20-01" / "النظام رقم 20-01" rather than "Texte n° 20-01". Folded Arabic.
+_FR_OTHER_NAMES = [
+    (r"R[èe]glement", "Règlement"),
+    (r"Instruction", "Instruction"),
+    (r"Circulaire", "Circulaire"),
+    (r"D[ée]lib[ée]ration", "Délibération"),
+    (r"Proclamation", "Proclamation"),
+    (r"CONSTITUTION|Constitution", "Constitution"),
+]
+_AR_OTHER_NAMES = [
+    (r"نظم داخليه|نظام داخلي", "النظام الداخلي"),
+    (r"نظام|نظم", "النظام"),
+    (r"تعليمه", "التعليمة"),
+    (r"منشور", "المنشور"),
+    (r"مداوله", "المداولة"),
+    (r"اعلان", "الإعلان"),
+    (r"دستور", "الدستور"),
+]
+
+
+def _other_label(title: str | None, language: str) -> str | None:
+    """The name of an "autre" text from its heading's first word, or None."""
+    if not title:
+        return None
+    head = fold(title, language).replace("ة", "ه").strip() if language == "ar" else title.strip()
+    for pattern, label in _FR_OTHER_NAMES if language == "fr" else _AR_OTHER_NAMES:
+        if re.match(pattern, head):
+            return label
+    return None
+
+
 def citation_text(t: Text, language: str) -> str:
-    """citations[].text: "Décret exécutif n° 19-379" / "المرسوم التنفيذي رقم 19-379"."""
+    """citations[].text: "Décret exécutif n° 19-379" / "المرسوم التنفيذي رقم 19-379".
+
+    ``t`` needs ``text_type``, ``number`` and ``text_date``; an "autre" text is named from its
+    ``title`` when it has one (Règlement, Instruction, الدستور, …).
+    """
+    other = _other_label(getattr(t, "title", None), language) if t.text_type == "autre" else None
+    if other == "Constitution" or other == "الدستور":
+        return other
     if language == "fr":
-        label = FR_LABELS[t.text_type]
+        label = other or FR_LABELS[t.text_type]
         if t.number:
             return f"{label} n° {t.number}"
         if t.text_date:
@@ -838,12 +877,13 @@ def citation_text(t: Text, language: str) -> str:
             day = "1er" if d.day == 1 else str(d.day)
             return f"{label} du {day} {_FR_MONTH_NAMES[d.month - 1]} {d.year}"
         return label
-    label = AR_LABELS[t.text_type]
+    label = other or AR_LABELS[t.text_type]
     if t.number:
         return f"{label} رقم {t.number}"
     if t.text_date:
         d = t.text_date
-        return f"{label} المؤرخ في {d.day} {_AR_MONTH_NAMES[d.month - 1]} {d.year}"
+        dated = "المؤرخة" if label.endswith("ة") else "المؤرخ"  # التعليمة/المداولة: feminine
+        return f"{label} {dated} في {d.day} {_AR_MONTH_NAMES[d.month - 1]} {d.year}"
     return label
 
 
