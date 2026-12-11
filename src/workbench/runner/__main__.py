@@ -55,6 +55,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--report", type=Path, default=None, help="Path for run_report.md")
     parser.add_argument("--no-resume", action="store_true", help="Ignore any existing checkpoint")
+    parser.add_argument(
+        "--retry-fallback",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Retry tasks with outcome=fallback once after the main pass (default: enabled)",
+    )
     return parser
 
 
@@ -149,6 +155,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         updates["passages_collection"] = args.collection
     if args.no_verify:
         updates["verify"] = False
+    if args.retry_fallback is not None:
+        updates["retry_fallbacks"] = args.retry_fallback
     settings = base.model_copy(update=updates) if updates else base
 
     try:
@@ -156,10 +164,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileNotFoundError:
         print(f"ERROR: tasks file not found: {args.tasks}", file=sys.stderr)
         return 2
+    retried = getattr(summary, "retried_fallbacks", 0)
+    recovered = getattr(summary, "recovered_fallbacks", 0)
+    retry_note = f", {recovered}/{retried} fallbacks recovered" if retried else ""
     print(
         f"Wrote {summary.output_path} ({summary.total} tasks: "
         f"{summary.answered} answered, {summary.refused} refused, "
-        f"{summary.resumed} resumed) in {summary.wall_s:.2f}s"
+        f"{summary.resumed} resumed{retry_note}) in {summary.wall_s:.2f}s"
     )
     return 0
 

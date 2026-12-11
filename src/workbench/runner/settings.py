@@ -27,6 +27,8 @@ class RunnerSettings(BaseSettings):
     qdrant_timeout_s: float = Field(default=5.0, gt=0)
     # Run the claim verifier on every cited answer (disable for A/B evals).
     verify: bool = True
+    # Retry tasks that ended in outcome="fallback" once after the main pass if deadline permits.
+    retry_fallbacks: bool = True
     # Display name for the run report; shared with the API and UI.
     app_name: str = Field(default="Qanun", validation_alias="APP_NAME")
 

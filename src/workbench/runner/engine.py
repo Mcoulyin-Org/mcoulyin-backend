@@ -8,6 +8,7 @@ Guarantees:
 - Checkpoint/resume via <output>.checkpoint.jsonl so re-running skips already completed tasks.
 - Deadline watchdog at RUN_DEADLINE_MIN (default 38 min) inside the 45-minute window.
 - Questions run first; documents and briefs run concurrently up to RUN_WORKERS.
+- Bounded single retry pass for tasks whose trace outcome is "fallback" when deadline permits.
 """
 
 from __future__ import annotations
@@ -72,6 +73,8 @@ class RunSummary:
     output_path: Path
     trace_path: Path
     report_path: Path
+    retried_fallbacks: int = 0
+    recovered_fallbacks: int = 0
 
 
 def _raw_language(raw: dict[str, Any]) -> Language:
@@ -260,6 +263,8 @@ async def run_file(
     entries = _load_entries(tasks_path)
     done: dict[str, SolverResult] = {}
     resumed_count = 0
+    retried_fallbacks = 0
+    recovered_fallbacks = 0
     deadline_triggered = False
 
     if resume:
@@ -366,6 +371,80 @@ async def run_file(
             await asyncio.gather(*(handle_entry(e) for e in questions))
         if heavier:
             await asyncio.gather(*(handle_entry(e) for e in heavier))
+
+        if cfg.retry_fallbacks:
+            fallback_entries = [
+                e
+                for e in entries
+                if e.task is not None
+                and e.task_id in done
+                and done[e.task_id][1].outcome == "fallback"
+            ]
+            if fallback_entries:
+                retry_ordered = [e for e in fallback_entries if e.kind == "question"] + [
+                    e for e in fallback_entries if e.kind != "question"
+                ]
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    log.info(
+                        "runner_fallback_retry_skipped_deadline",
+                        skipped=len(retry_ordered),
+                    )
+                else:
+                    log.info(
+                        "runner_fallback_retry_start",
+                        count=len(retry_ordered),
+                        remaining_s=round(remaining, 1),
+                    )
+                    for idx, entry in enumerate(retry_ordered):
+                        remaining = deadline - clock()
+                        if remaining <= 0:
+                            log.info(
+                                "runner_fallback_retry_skipped_deadline",
+                                skipped=len(retry_ordered) - idx,
+                            )
+                            break
+                        assert entry.task is not None
+                        retried_fallbacks += 1
+                        task_start = clock()
+                        try:
+                            new_pair = await asyncio.wait_for(
+                                _invoke(active_solver, entry.task, base_dir), timeout=remaining
+                            )
+                        except TimeoutError:
+                            deadline_triggered = True
+                            elapsed_ms = int((clock() - task_start) * 1000)
+                            log.warning(
+                                "runner_fallback_retry_deadline",
+                                task_id=entry.task_id,
+                                duration_ms=elapsed_ms,
+                            )
+                            break
+                        except Exception as exc:
+                            elapsed_ms = int((clock() - task_start) * 1000)
+                            log.warning(
+                                "runner_fallback_retry_failed",
+                                task_id=entry.task_id,
+                                error_type=type(exc).__name__,
+                                duration_ms=elapsed_ms,
+                            )
+                            continue
+
+                        elapsed_ms = int((clock() - task_start) * 1000)
+                        replaced = new_pair[1].outcome not in ("fallback", "error")
+                        log.info(
+                            "runner_fallback_retry_done",
+                            task_id=entry.task_id,
+                            task_kind=entry.kind,
+                            replaced=replaced,
+                            refused=new_pair[0].refused,
+                            outcome=new_pair[1].outcome,
+                            llm_calls=new_pair[1].llm_calls,
+                            duration_ms=elapsed_ms,
+                        )
+                        if replaced:
+                            recovered_fallbacks += 1
+                            await persist(entry, new_pair)
     finally:
         _write_answers(output_path, entries, done)
         _write_traces(trace_path, entries, done)
@@ -397,6 +476,8 @@ async def run_file(
             resumed_count=resumed_count,
             deadline_triggered=deadline_triggered,
             call_counts=call_counts,
+            retried_fallbacks=retried_fallbacks,
+            recovered_fallbacks=recovered_fallbacks,
         )
         _atomic_write_text(final_report_path, report_md)
 
@@ -411,4 +492,6 @@ async def run_file(
         output_path=output_path,
         trace_path=trace_path,
         report_path=final_report_path,
+        retried_fallbacks=retried_fallbacks,
+        recovered_fallbacks=recovered_fallbacks,
     )
