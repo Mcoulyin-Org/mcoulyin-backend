@@ -59,7 +59,7 @@ nothing (at most 3 rounds).
 | Step | `detail` |
 |---|---|
 | `plan` "Rewrite the question for search" | `query`, `translations` (`{"ar": "…"}`), `error` |
-| `search` "Search round N[ in dex-19-379 and its amendments][, art. 16 fetched]: …" | `query`, `arms` (`[{text, language}]`), `filter` (text keys), `pinned` (passage IDs of named articles), `hits` (`[{id, score}]`) |
+| `search` "Search round N[ in dex-19-379 and its amendments][, art. 16 fetched][, N passage(s) of the previous answer kept]: …" | `query`, `arms` (`[{text, language}]`), `filter` (text keys), `pinned` (passage IDs of named articles, then of the articles the previous answer cited), `hits` (`[{id, score}]`) |
 | `answer` "Answer citing N article(s)" / "Answer: not found in these passages" | `not_found`, `invalid_labels`, `citations` (`[{text, article}]`), `provider` |
 | `verify` "Verify: dropped N of M claim(s)" / "all M claim(s) supported" / "skipped (…), answer kept" | `checked`, `dropped` (sentences removed), `error`, `citations` (after the drop) |
 

@@ -2,12 +2,19 @@
 
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
 from tests.legal_helpers import make_passage_retriever, passage
 from workbench.agent import AgentDeps, configure, solve
-from workbench.agent.qa import MAX_LLM_CALLS, NOT_FOUND_REASON, named_articles, named_texts
+from workbench.agent.qa import (
+    MAX_LLM_CALLS,
+    NOT_FOUND_REASON,
+    cited_articles,
+    named_articles,
+    named_texts,
+)
 from workbench.legal.models import Citation, Task
 from workbench.llm.client import GenerationResult, GenerationUsage
 from workbench.llm.rewrite import QueryRewriter
@@ -192,6 +199,65 @@ async def test_an_article_without_a_named_text_is_not_fetched(retriever):
     task = Task(id="q04d", question="Que prévoit l'article 5 sur la durée du contrat ?")
     _, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
     assert trace.steps[0].detail["pinned"] == []
+
+
+def turns(*pairs):
+    """``("user", "…"), ("assistant", "…")`` as the history messages the API passes."""
+    return [SimpleNamespace(role=role, content=content) for role, content in pairs]
+
+
+async def test_a_follow_up_keeps_the_articles_the_previous_answer_cited(retriever):
+    """A follow-up naming nothing: art. 20, cited one turn before, is fetched and put first."""
+    history = turns(
+        ("user", "Comment se passe un licenciement pour faute grave ?"),
+        ("assistant", "Après un entretien préalable (Loi n° 25-9001, art. 20)."),
+    )
+    llm = ScriptedLLM(lambda system: f"Huit jours {label_of(system, ART20[1].text)}.")
+    task = Task(id="q04g", question="Et quel délai avant l'entretien ?")
+    record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False), history=history)
+    first = trace.steps[0]
+    assert first.detail["pinned"] == [p.passage_id for p in ART20]
+    assert "2 passage(s) of the previous answer kept" in first.title
+    assert label_of(llm.prompts[0][0], ART20[0].text) == "[S1]"
+    assert record.citations == [Citation(text="Loi n° 25-9001", article="20")]
+
+
+async def test_an_arabic_answer_carries_its_articles_into_a_french_follow_up(retriever):
+    history = turns(("assistant", "24 شهرا (القانون رقم 25-9001، المادة 5)."))
+    llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
+    task = Task(id="q04h", question="Et ce délai comprend-il les renouvellements ?")
+    _, trace = await solve(task, deps=deps(retriever, llm, rewrite=False), history=history)
+    assert trace.steps[0].detail["pinned"] == [ART5.passage_id]
+
+
+async def test_a_follow_up_to_a_refusal_pins_nothing(retriever):
+    history = turns(("assistant", "Les textes du Journal officiel ne traitent pas des congés."))
+    llm = ScriptedLLM(lambda system: f"24 mois {label_of(system, ART5.text)}.")
+    task = Task(id="q04i", question="Et la durée du contrat ?")
+    _, trace = await solve(task, deps=deps(retriever, llm, rewrite=False), history=history)
+    assert trace.steps[0].detail["pinned"] == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "cited"),
+    [
+        ("24 mois (Loi n° 25-9001, art. 5).", [(("loi-25-9001",), "5")]),
+        (
+            "Six mois (Loi n° 25-9001, art. 12 bis ; Décret exécutif n° 25-9002, art. 1er).",
+            [(("loi-25-9001",), "12 bis"), (("dex-25-9002",), "1")],
+        ),
+        ("مدة (المرسوم الرئاسي رقم 23-143، المادة 218).", [(("dp-23-143",), "218")]),
+        (  # the same article twice: fetched once
+            "(القانون رقم 25-9001، المادة 5 ؛ القانون رقم 25-9001، المادة 5)",
+            [(("loi-25-9001",), "5")],
+        ),
+        ("Voir la loi n° 25-9001 (préambule).", []),  # no article named
+        ("La loi n° 25-9001, art. 5, le prévoit.", []),  # prose, not a written reference
+        ("(Loi n° 25-9001)", []),  # a text without an article
+    ],
+)
+def test_cited_articles(answer, cited):
+    assert cited_articles(answer) == cited
 
 
 async def test_a_named_text_outside_the_collection_widens_without_a_call(retriever):
