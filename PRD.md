@@ -8,7 +8,7 @@
 | Team | 4 people, onsite |
 | Repositories | Back-end, run command, corpus scripts and API: this repo. Web UI: [Mcoulyin-Org/qanun-frontend](https://github.com/Mcoulyin-Org/qanun-frontend) (2026-12-11, whole team). Its stack, build and dependencies live there |
 | Starting point | Our existing multilingual RAG back-end, imported into this repo as the `workbench` package (`src/workbench/`). Module paths below are relative to `src/workbench/` |
-| Product name | **Not chosen yet.** The repo and team are named Mcoulyin, which is a placeholder, not the product. The internal package stays `workbench` forever. The display name lives in one setting (`APP_NAME`, see §5) |
+| Product name | **Qanun** (chosen 2026-12-11). Mcoulyin is the team's name, not the product's. The internal package stays `workbench` forever. The display name lives in one setting (`APP_NAME`, see §5) |
 | Rule of thumb | **Correctness and verifiability over feature count.** The brief says it too: "a workflow that is right beats three that are not." |
 
 ---
