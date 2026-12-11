@@ -128,9 +128,11 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
     assert governing.detail["queries"][-len(sections) - 1 : -1] == sections
     assert not set(sections) & set(first.detail["queries"])
     checklist_system, checklist_user = llm.prompts[2]
-    assert "Sections of the document to draft:\n" + "\n".join(
-        f"- {s}" for s in template.sections["fr"]
-    ) in checklist_user  # one rule per section first
+    assert (
+        "Sections of the document to draft:\n"
+        + "\n".join(f"- {s}" for s in template.sections["fr"])
+        in checklist_user
+    )  # one rule per section first
     assert "at most 16 requirements" in checklist_system
 
     ready = trace.steps[-1].detail  # what the UI shows, in parts
