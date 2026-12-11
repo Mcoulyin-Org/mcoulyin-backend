@@ -23,6 +23,10 @@ class Template:
     sections: dict[Language, tuple[str, ...]]
     # Extra search queries for the rules such a document must follow, in statute wording
     topics: dict[Language, tuple[str, ...]]
+    # How many topics search. Most templates need 2; a document whose rules sit in many
+    # separate articles of one text (a public contract) needs more, or its later sections get
+    # no rule to cite and stay bare placeholders.
+    topic_limit: int = 2
 
 
 # Most specific first: a micro-importer is an auto-entrepreneur, a label request concerns a
@@ -139,7 +143,9 @@ TEMPLATES: tuple[Template, ...] = (
                 "Montant et prix",
                 "Délai d'exécution",
                 "Sous-traitance",
+                "Emploi et insertion professionnelle",
                 "Garanties",
+                "Déclaration de probité",
                 "Pénalités de retard",
                 "Modalités de paiement",
                 "Résiliation",
@@ -152,26 +158,48 @@ TEMPLATES: tuple[Template, ...] = (
                 "المبلغ والأسعار",
                 "أجل التنفيذ",
                 "المناولة",
+                "التشغيل والإدماج المهني",
                 "الضمانات",
+                "التصريح بالنزاهة",
                 "عقوبات التأخير",
                 "كيفيات الدفع",
                 "الفسخ",
                 "تسوية النزاعات",
             ),
         },
+        # Most needed first: the later sections (penalties, payment, disputes) went out as bare
+        # placeholders when only the first two topics searched (dev147, 2026-12-11).
         topics={
             "fr": (
-                "mentions obligatoires du marché public et références de la loi",
-                "sous-traitance dans les marchés publics et part du montant",
-                "révision et actualisation des prix du marché public",
-                "pénalités de retard et résiliation du marché public",
+                "pénalités financières pour retard d'exécution, mise en demeure et résiliation "
+                "unilatérale du marché public",
+                "règlement financier du marché par avances, acomptes et solde, délais de "
+                "mandatement et intérêts moratoires",
+                "règlement amiable des litiges nés de l'exécution du marché public et recours à "
+                "l'arbitrage international",
+                "sous-traitance d'une partie du marché public et part confiée aux entreprises de "
+                "droit algérien",
+                "le marché public vise la loi et la législation en vigueur, déclaration de "
+                "probité du partenaire cocontractant",
+                "insertion professionnelle de la main-d'œuvre nationale et recours au produit "
+                "local dans les appels à la concurrence internationaux",
+                "actualisation et révision des prix du marché public",
             ),
             "ar": (
-                "البيانات الإلزامية في الصفقة العمومية",
-                "المناولة في الصفقات العمومية",
-                "عقوبات التأخير وفسخ الصفقة العمومية",
+                "العقوبات المالية على التأخير في التنفيذ والإعذار والفسخ من جانب واحد للصفقة "
+                "العمومية",
+                "التسوية المالية للصفقة بالتسبيقات والدفع على الحساب والتسوية على رصيد الحساب "
+                "وفوائد التأخير",
+                "الحل الودي للنزاعات التي تطرأ عند تنفيذ الصفقة العمومية واللجوء إلى التحكيم "
+                "الدولي",
+                "المناولة في الصفقة العمومية والجزء الممنوح للمؤسسات الخاضعة للقانون الجزائري",
+                "إشارة الصفقة العمومية إلى القانون والتشريع ذي الصلة والتصريح بالنزاهة",
+                "الإدماج المهني لليد العاملة الوطنية واللجوء إلى المنتوج المحلي في دعوات المنافسة "
+                "الدولية",
+                "تحيين ومراجعة أسعار الصفقة العمومية",
             ),
         },
+        topic_limit=6,
     ),
     Template(
         key="startup_label_application",
@@ -386,7 +414,9 @@ def choices() -> str:
     return "\n".join(f"- {t.key}: {t.name['fr']}" for t in (*TEMPLATES, GENERIC))
 
 
-def search_topics(template: Template, language: Language, limit: int = 2) -> list[str]:
-    """Up to ``limit`` topic queries, in the task's language first."""
+def search_topics(template: Template, language: Language, limit: int | None = None) -> list[str]:
+    """Up to ``limit`` (default: the template's ``topic_limit``) topic queries, in the task's
+    language first."""
     other: Language = "ar" if language == "fr" else "fr"
-    return [*template.topics[language], *template.topics[other]][:limit]
+    cap = template.topic_limit if limit is None else limit
+    return [*template.topics[language], *template.topics[other]][:cap]
