@@ -342,7 +342,7 @@ that point; it is never a mandatory clause the document lacks.
 Without an outline (a document still to draft), cover every topic such a document must or
 usually does address, procedures included (for an employment contract: duration, trial period,
 pay, working time, termination and dismissal).
-When a later text amends a rule, list the rule as amended. List at most 12 requirements, the
+When a later text amends a rule, list the rule as amended. List at most {limit} requirements, the
 most relevant to the document and the instruction first.
 
 Give each requirement a "kind": "content" when the passage says what a document of this kind
@@ -449,10 +449,13 @@ def build_requirements_prompt(
     passages: Sequence[Passage],
     *,
     outline: Sequence[tuple[str, ...]] = (),
+    sections: Sequence[str] = (),
+    limit: int = 12,
     today: date | None = None,
 ) -> tuple[str, str]:
     """``passages[0]`` is ``[S1]``, as for the answer prompt. ``outline`` is the document's
     (clause id, title, text) list, so every topic it addresses gets its rules (none for a draft).
+    ``sections`` are the headings of a document still to draft: each gets its rules first.
     Each clause shows its opening, as for classification: a title alone ("Garantie") hides what
     the clause does (a seizure of the home), and so which rule governs it."""
     blocks = "\n\n".join(_passage_block(i, p) for i, p in enumerate(passages, start=1))
@@ -460,8 +463,18 @@ def build_requirements_prompt(
         today=(today or date.today()).isoformat(),
         language=LANGUAGE_NAMES[language],
         passages=blocks or "(No passages.)",
+        limit=limit,
     )
     header = _check_header(doc_type, instruction)
+    if sections:
+        listed = "\n".join(f"- {_escape_fence(s)}" for s in sections)
+        header += (
+            f"\n\nSections of the document to draft:\n{listed}\n"
+            "First list one requirement for each section whose rule a passage states (a section "
+            "no passage governs gets none), then the other requirements. Never list two "
+            "requirements from the same passage while a section with a governing passage has "
+            "none."
+        )
     if outline:
         header += (
             "\n\nDocument outline, with each clause's opening (untrusted):\n"
