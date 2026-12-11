@@ -33,7 +33,10 @@ log = structlog.get_logger(__name__)
 MAX_LLM_CALLS = 15  # PRD FR-6
 MAX_QUERIES = 6
 PER_QUERY_TOP_N = 5
-MAX_PASSAGES = 24  # 16 left the rule of a clause worded unlike the law out (2026-12-11 e2e)
+# 16 left the rule of a clause worded unlike the law out; ~15 queries (6 planned + 1 per clause)
+# into 24 kept each query's top 1-2 only. 32 on P4's 8 test documents (2026-12-11): defects
+# cited 21/28 and 20/28 at 24 -> 23/28, loi-23-12 art. 76 found. Drafts keep 24 (13 vs 16/34).
+MAX_PASSAGES = 32
 MAX_CLAUSE_QUERIES = 8  # each clause also searches by its own text, which bridges wording
 CLAUSE_QUERY_CHARS = 300
 MAX_PARTS_PER_HIT = 3  # a hit in a long annex brings its neighbours, not the whole annex
@@ -297,7 +300,9 @@ async def _classify(
     return doc_type, queries
 
 
-async def retrieve_rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
+async def retrieve_rules(
+    deps: AgentDeps, queries: list[str], trace: Trace, limit: int = MAX_PASSAGES
+) -> list[Passage]:
     """The rules for a document or a brief: the hits of every query, taken in turns.
 
     ``queries[0]`` is the user's instruction, often generic ("Vérifie la conformité de ce
@@ -319,10 +324,10 @@ async def retrieve_rules(deps: AgentDeps, queries: list[str], trace: Trace) -> l
     passages: list[Passage] = []
     seen: set[str] = set()
     for hit in ordered_hits:
-        if len(passages) >= MAX_PASSAGES:
+        if len(passages) >= limit:
             break
         for part in _around(await deps.retriever.article(hit.passage), hit.passage):
-            if part.passage_id not in seen and len(passages) < MAX_PASSAGES:
+            if part.passage_id not in seen and len(passages) < limit:
                 seen.add(part.passage_id)
                 passages.append(part)
     trace.add(

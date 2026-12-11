@@ -35,6 +35,7 @@ from workbench.llm.prompts import (
 
 MAX_LLM_CALLS = 15
 MAX_QUERIES = 6
+MAX_PASSAGES = 24  # the check's 32 cost drafts 3 of 34 expected obligations (2026-12-11)
 
 TEXT: dict[Language, dict[str, str]] = {
     "fr": {
@@ -78,7 +79,7 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     budget = Budget(trace, MAX_LLM_CALLS)
 
     doc_type, missing, queries = await _plan(deps, budget, brief, instruction, trace)
-    passages = await retrieve_rules(deps, [instruction, *queries], trace)
+    passages = await retrieve_rules(deps, [instruction, *queries], trace, limit=MAX_PASSAGES)
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
