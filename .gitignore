@@ -10,6 +10,7 @@ dist/
 # Environments
 .venv/
 .env
+.env.submission
 
 # Local artifacts
 models/
