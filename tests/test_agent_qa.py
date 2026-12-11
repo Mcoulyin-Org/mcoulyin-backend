@@ -100,7 +100,10 @@ async def test_an_arabic_question_cites_in_arabic(retriever):
     task = Task(id="q02", question="ما هي المدة القصوى لعقد العمل محدد المدة؟")
     record, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
     assert trace.language == "ar"
-    assert record.citations == [Citation(text="المرسوم التنفيذي رقم 25-9002", article="3")]
+    assert record.citations == [
+        Citation(text="المرسوم التنفيذي رقم 25-9002", article="3"),
+        Citation(text="القانون رقم 25-9001", article="5"),  # the article it amends
+    ]
     assert "Answer in Arabic" in llm.prompts[0][1]
 
 
@@ -176,7 +179,12 @@ async def test_a_named_text_is_searched_with_its_amendments(retriever):
     first = trace.steps[0]
     assert "and its amendments" in first.title
     assert DEX3.passage_id in first.passages
-    assert record.citations == [Citation(text="Décret exécutif n° 25-9002", article="3")]
+    assert record.citations == [  # the amended article is cited with its amendment
+        Citation(text="Décret exécutif n° 25-9002", article="3"),
+        Citation(text="Loi n° 25-9001", article="5"),
+    ]
+    assert record.passages[:2] == [DEX3.passage_id, ART5.passage_id]
+    assert trace.steps[-1].title == "Cite the amended article(s) too: 1 added"
 
 
 async def test_an_article_without_a_named_text_is_not_fetched(retriever):
@@ -337,3 +345,70 @@ async def test_a_refusal_that_gives_away_the_machinery_gets_the_fixed_reason(ret
         deps=deps(retriever, llm, rewrite=False),
     )
     assert record.refused and record.answer == NOT_FOUND_REASON["fr"]
+
+
+async def test_an_amended_article_not_in_the_context_is_not_cited(retriever, monkeypatch):
+    from workbench.agent import qa
+
+    monkeypatch.setattr(qa, "MAX_CONTEXT_PASSAGES", 1)  # the décret only, its article left out
+    monkeypatch.setattr(qa, "MAX_RESCUED", 0)
+    llm = ScriptedLLM(lambda system: "36 mois [S1].")
+    task = Task(id="q", question="Que prévoit le décret exécutif n° 25-9002 sur le CDD ?")
+    record, _ = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    assert all(c.article != "5" for c in record.citations)
+
+
+async def test_fused_candidates_the_reranker_dropped_are_still_shown(retriever, monkeypatch):
+    from workbench.agent import qa
+
+    async def rerank(query, hits, *, top_n=8):
+        return list(hits[3:4])  # a reranker that keeps the fourth candidate only
+
+    monkeypatch.setattr(retriever, "rerank", rerank)
+    llm = ScriptedLLM(lambda system: f"36 mois {label_of(system, DEX3.text)}.")
+    task = Task(id="q", question="Quelle est la durée maximale du contrat à durée déterminée ?")
+    _, trace = await solve(task, deps=deps(retriever, llm, rewrite=False))
+    search = trace.steps[0]
+    assert len(search.detail["rescued"]) == qa.MAX_RESCUED
+    assert "kept from before reranking" in search.title
+    assert search.passages[-qa.MAX_RESCUED :] == search.detail["rescued"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("modifiés comme suit : « Art. 14. — … » « Art. 16. — Toute …", ["14", "16"]),
+        ("تعدل كما يأتي: “المادّة 1٤ : ...” “المادّة 16: يجب", ["14", "16"]),
+        ("« Art. 39 bis. — …", ["39 bis"]),
+        ("prévue à l'article 19 ci-dessous, sans nouvelle rédaction", []),
+    ],
+)
+def test_quoted_headings_mark_the_articles_an_amendment_rewrites(text, expected):
+    from workbench.agent.qa import _headings
+
+    assert _headings(text) == expected
+
+
+async def test_an_amending_part_rewrites_its_carried_and_own_headings():
+    from types import SimpleNamespace
+
+    from workbench.agent.qa import _rewritten
+
+    base = ART5.model_copy(update={"amends": ("dex-19-379",), "part_count": 3})
+    parts = [
+        base.model_copy(update={"part": 0, "text": "« Art. 4. — … « Art. 9. — début"}),
+        base.model_copy(update={"part": 1, "text": "suite de l'article 9 … « Art. 16. — …"}),
+        base.model_copy(update={"part": 2, "text": "fin, voir l'article 19 ci-dessous."}),
+    ]
+
+    async def article(passage):
+        return parts
+
+    deps = SimpleNamespace(retriever=SimpleNamespace(article=article))
+    assert await _rewritten(deps, parts[1]) == {"9", "16"}
+    assert await _rewritten(deps, parts[2]) == {"16"}  # art. 19 is only referred to
+    single = base.model_copy(
+        update={"part_count": 1, "article": "3", "text": "Art. 3. — L'article 5 est modifié : …"}
+    )
+    parts[:] = [single]
+    assert await _rewritten(deps, single) == {"5"}
