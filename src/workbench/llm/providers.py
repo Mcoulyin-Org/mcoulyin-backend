@@ -171,6 +171,7 @@ def _override_providers(settings: Settings, spec: str) -> list[Provider]:
 
 def _build_for_provider(settings: Settings, provider: str, model: str) -> list[Provider]:
     if provider == "ollama":
+        effort = settings.ollama_reasoning_effort.strip()
         return [
             Provider(
                 name="ollama",
@@ -178,7 +179,9 @@ def _build_for_provider(settings: Settings, provider: str, model: str) -> list[P
                 api_key="ollama",
                 model=model,
                 daily_limit=0,
-                extra={"seed": 0},
+                extra={"seed": 0, "reasoning_effort": effort}
+                if effort and settings.llm_disable_reasoning
+                else {"seed": 0},
                 unlimited=True,
                 timeout_s=settings.ollama_timeout_s,
             )

@@ -100,6 +100,17 @@ def test_ollama_gateway_needs_no_key_and_writes_no_quota_file(tmp_path: Path):
     assert daily_calls(s) == 0
 
 
+def test_ollama_reasoning_effort_is_sent_only_when_set(tmp_path: Path):
+    base = {"data_dir": tmp_path, "llm_model": "ollama/gemma4:e4b"}
+
+    off = answer_providers(Settings(**base, ollama_reasoning_effort="none"))
+    assert off[0].extra == {"seed": 0, "reasoning_effort": "none"}
+
+    # Reasoning allowed: the field stays out, as with no setting at all
+    kept = Settings(**base, ollama_reasoning_effort="none", llm_disable_reasoning=False)
+    assert answer_providers(kept)[0].extra == {"seed": 0}
+
+
 async def test_ollama_provider_chain_serves_calls_without_creating_quota_files(tmp_path: Path):
     s = Settings(data_dir=tmp_path, llm_model="ollama/qwen3:8b")
 
