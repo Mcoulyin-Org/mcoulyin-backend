@@ -296,6 +296,10 @@ Cite the passages that state it by label, such as ["S2"]; a requirement with no 
 it must not be listed. Never write a reference such as "(Loi n° …, art. …)" yourself.
 Cover every topic the document's clauses address (see its outline): for each clause, list the
 rules of the passages that govern that topic, then the mandatory clauses the document lacks.
+With an outline, a condition a party must meet (age, nationality, residence, a company's age,
+size or activity) or a duty toward an administration (a registration, a tax or social
+declaration, a yearly filing) is a requirement only when a clause of the document addresses
+that point; it is never a mandatory clause the document lacks.
 Without an outline (a document still to draft), cover every topic such a document must or
 usually does address, procedures included (for an employment contract: duration, trial period,
 pay, working time, termination and dismissal).
@@ -317,8 +321,9 @@ Step: check the document against each requirement. For each requirement, decide:
 - "satisfied": a clause of the document meets it;
 - "contradicted": a clause conflicts with it (a longer duration, a lower amount, a forbidden
   term, a missing condition inside a clause that addresses the point);
-- "missing": the law requires this kind of document to contain such a clause (a mandatory
-  clause or mention) and no clause does;
+- "missing": a passage says this kind of document must contain such a clause or mention, and
+  no clause does. A rule about a party (who may use a status, what it must declare or file)
+  is not a clause the document must contain: it is "not_applicable" unless a clause touches it;
 - "not_applicable": the requirement does not apply to this document or these parties (e.g. it
   concerns another category of worker, another kind of contract, or a case the document is not
   in), or it is a duty or condition the law imposes on a party whatever the document says (a
