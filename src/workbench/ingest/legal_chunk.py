@@ -27,7 +27,7 @@ from datetime import date
 
 from workbench.legal.dates import first_date, fold_ar
 from workbench.legal.models import TYPE_CODES, article_key
-from workbench.text.normalize import rejoin_hyphens
+from workbench.text.normalize import join_number_spaces, rejoin_hyphens
 
 CHUNKER_VERSION = 2
 # Long articles are split into parts of at most this many embedder tokens (the embedder/reranker
@@ -307,7 +307,7 @@ def clean(text: str, language: str) -> str:
     if language == "ar":
         text = unicodedata.normalize("NFKC", text)
     else:
-        text = unicodedata.normalize("NFC", text)
+        text = join_number_spaces(unicodedata.normalize("NFC", text))
     return text
 
 

@@ -33,6 +33,57 @@ _HYPHEN_BREAK = re.compile(r"([^\W\d_])-\n([a-zß-öø-ÿœæ])")
 _MANY_NEWLINES = re.compile(r"\n{3,}")
 
 
+# A run of number tokens on one line: digits with their "." / "," separators, single spaces apart.
+# ASCII digits only: the French edition's amounts (Arabic-Indic digits are another script).
+_NUMBER_RUN = re.compile(r"(?<![0-9.,])[0-9][0-9.,]*(?: [0-9.,]*[0-9][0-9.,]*)+")
+_COMPLETE_NUMBER = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?|[0-9]+(?:,[0-9]+)?")
+_NUMBER_PREFIX = re.compile(r"(?:[0-9]{1,3}(?:\.[0-9]{3})*(?:\.[0-9]{0,2})?|[0-9]+)(?:,[0-9]*)?")
+
+
+def join_number_spaces(text: str) -> str:
+    """Remove the spaces the PDF layout puts inside an amount: ``641 .711 .000`` → ``641.711.000``.
+
+    The gazette's glyph positions leave a gap before or after a thousands dot or a decimal comma,
+    and sometimes inside a group (``24.3 15 .05 1 .000`` is ``24.315.051.000``). Two neighbours
+    join only when one cannot stand alone as a number (``.000``, ``24.3``, ``,50``, ``100.``)
+    and the joined form is a well-grouped number; never after a list comma or a whole amount
+    that ends a sentence (``1.000. 200``). So table columns (``75 102353``), list commas
+    (``5, 6 et 7``), year-ending sentences (``en 2020. 150``) and dates stay as printed. A run
+    that would not end as a whole number is left untouched. After dot leaders (``.....``) a row
+    holds one amount, so the whole run joins (``18 1 .529.000`` → ``181.529.000``).
+    Within one line only, for the French edition (the Arabic tables are laid out differently).
+    """
+    return _NUMBER_RUN.sub(_join_run, text)
+
+
+def _join_run(match: re.Match) -> str:
+    whole = match.group().replace(" ", "")
+    leaders = match.string[: match.start()].rstrip(" ").endswith("..")
+    if leaders and _COMPLETE_NUMBER.fullmatch(whole) and "." in whole:
+        return whole  # after dot leaders a row holds one amount: "..... 18 1 .529.000"
+    out: list[str] = []
+    group = [match.group().split(" ")[0]]
+    for token in match.group().split(" ")[1:]:
+        merged = "".join(group) + token
+        alone = _COMPLETE_NUMBER.fullmatch("".join(group)) and _COMPLETE_NUMBER.fullmatch(token)
+        last = group[-1]
+        # "5, 6": a list. "1.000. 410.000": a new amount. "1.000. 962" or "1.162. 045.000": not.
+        follows = re.fullmatch(r"[0-9]{3}|0[0-9.,]*", token)
+        ended = last.endswith(",") or (last.endswith(".") and "." in last[:-1] and not follows)
+        if not alone and not ended and _NUMBER_PREFIX.fullmatch(merged):
+            group.append(token)
+            continue
+        out.append(_settle(group))
+        group = [token]
+    out.append(_settle(group))
+    return " ".join(out)
+
+
+def _settle(group: list[str]) -> str:
+    joined = "".join(group)
+    return joined if _COMPLETE_NUMBER.fullmatch(joined) else " ".join(group)
+
+
 def rejoin_hyphens(text: str) -> str:
     """Join words split by a hyphen at a line break ("infor-\\nmation").
 
