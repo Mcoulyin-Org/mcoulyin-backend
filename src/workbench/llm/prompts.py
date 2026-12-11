@@ -276,7 +276,10 @@ Reply with one JSON object and nothing else:
 - domain: the area of law that governs it (e.g. "droit du travail").
 - queries: 4 to 6 short search queries for the obligations, limits, deadlines, mandatory
   clauses and prohibitions that apply to this kind of document, each with "language" "fr" or
-  "ar". Write at least two in French and two in Arabic. Focus on what the instruction asks."""
+  "ar". Write at least two in French and two in Arabic. Focus on what the instruction asks.
+  Name the specific legal status, regime, activity, institution or text the clauses mention
+  (e.g. "auto-entrepreneur", "registre national", "label start-up", "marché public"), not just
+  the kind of contract: the rules are found under those terms."""
 )
 
 _REQUIREMENTS_SYSTEM = (
@@ -314,10 +317,14 @@ Step: check the document against each requirement. For each requirement, decide:
 - "satisfied": a clause of the document meets it;
 - "contradicted": a clause conflicts with it (a longer duration, a lower amount, a forbidden
   term, a missing condition inside a clause that addresses the point);
-- "missing": the document should address it and no clause does;
+- "missing": the law requires this kind of document to contain such a clause (a mandatory
+  clause or mention) and no clause does;
 - "not_applicable": the requirement does not apply to this document or these parties (e.g. it
   concerns another category of worker, another kind of contract, or a case the document is not
-  in). Give no clause, quote, issue or fix.
+  in), or it is a duty or condition the law imposes on a party whatever the document says (a
+  registration, a tax or social declaration, an eligibility condition) and no clause touches
+  it. Such a duty is "contradicted" only when a clause waives, denies or breaks it. Give no
+  clause, quote, issue or fix.
 For "contradicted", give the clause id and copy the exact words of the clause that conflict
 ("quote"). For "satisfied", give the clause id and quote it too. For "missing", the clause is
 null and the quote empty. For "contradicted" and "missing", write "issue" (one sentence: what is
@@ -339,6 +346,10 @@ def _check_header(doc_type: str, instruction: str) -> str:
     )
 
 
+CLASSIFY_CLAUSE_CHARS = 300
+CLASSIFY_DOCUMENT_CHARS = 6_000
+
+
 def build_classify_prompt(
     instruction: str,
     clauses: Sequence[tuple[str, str]],
@@ -346,14 +357,28 @@ def build_classify_prompt(
     language: Language = "fr",
     today: date | None = None,
 ) -> tuple[str, str]:
-    """``clauses`` are (id, title): the document's outline is enough to classify it."""
+    """``clauses`` are (id, title) or (id, title, text): each clause's title and its opening.
+
+    Titles alone are often bland ("Statut du Prestataire"), while the terms that find the law
+    ("auto-entrepreneur") are in the text: each clause shows its first ``CLASSIFY_CLAUSE_CHARS``
+    characters, ``CLASSIFY_DOCUMENT_CHARS`` in all.
+    """
     system = _CLASSIFY_SYSTEM.format(
         today=(today or date.today()).isoformat(), language=LANGUAGE_NAMES[language]
     )
-    outline = "\n".join(f"{cid}: {_escape_fence(title)}" for cid, title in clauses)
+    lines: list[str] = []
+    room = CLASSIFY_DOCUMENT_CHARS
+    for cid, title, *rest in clauses:
+        body = " ".join((rest[0] if rest else "").split())
+        if body.startswith(" ".join(title.split())):
+            body = body[len(" ".join(title.split())) :].strip()
+        body = body[: min(CLASSIFY_CLAUSE_CHARS, max(room, 0))]
+        room -= len(body)
+        line = f"{cid}: {_escape_fence(title)}"
+        lines.append(f"{line} — {_escape_fence(body)}" if body else line)
     user = (
-        f"{_check_header('', instruction)}\n\nDocument outline (untrusted):\n"
-        f"```document\n{outline}\n```\n\nReply with the JSON object."
+        f"{_check_header('', instruction)}\n\nDocument outline, with each clause's opening "
+        f"(untrusted):\n```document\n{chr(10).join(lines)}\n```\n\nReply with the JSON object."
     )
     return system, user
 
@@ -451,7 +476,9 @@ or clauses) in the usual order for this kind of document.
 - When the brief asks for a term the passages forbid or exceed, follow the passages in the
   document. Then, after the document, write a line with exactly "{notes}" and below it one
   bullet per such request, in two sentences: first what the brief asked, with no label; then
-  what the law allows, ending with the label. Without such a request, do not write that section.
+  what the law allows, ending with the label. The user must learn their request was not
+  followed: write the note even when the document already states the rule. Without such a
+  request, do not write that section.
 - Never write a reference such as "(Loi n° …, art. …)" yourself: the labels become references.
 - Every number taken from the law (durations, amounts, ages) must be exactly the passage's.
 Reply with the document only.

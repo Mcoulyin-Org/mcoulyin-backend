@@ -114,3 +114,22 @@ def test_only_drafts_are_verified_in_drafting_mode():
     assert "document being drafted" not in strict
     assert "document being drafted" in drafting and "48 months against a maximum of 36" in drafting
     assert drafting.index("document being drafted") < drafting.index("Reply with one JSON")
+
+
+def test_the_classifier_sees_each_clause_opening_not_just_its_title():
+    clauses = [
+        (
+            "C1",
+            "Article 2 — Statut",
+            "Article 2 — Statut\nLe Prestataire exerce sous le statut de l'auto-entrepreneur.",
+        ),
+        ("C2", "Article 3 — Prix", "x" * 1_000),
+    ]
+    _, user = build_classify_prompt("Vérifie ce contrat.", clauses)
+    assert (
+        "C1: Article 2 — Statut — Le Prestataire exerce sous le statut de l'auto-entrepreneur."
+        in user
+    )
+    assert "x" * 300 in user and "x" * 301 not in user  # capped per clause
+    _, outline_only = build_classify_prompt("Vérifie ce contrat.", [("C1", "Objet")])
+    assert "C1: Objet\n" in outline_only

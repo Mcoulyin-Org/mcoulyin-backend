@@ -137,8 +137,9 @@ class Settings(BaseSettings):
     llm_reserve: int = Field(default=5, ge=0)
     llm_timeout_s: int = Field(default=25, gt=0)
     # Cap on visible answer tokens; thinking is billed as output, and the provider default lets
-    # a reasoning model run long. 0 = the provider's own default.
-    llm_max_output_tokens: int = Field(default=800, ge=0)
+    # a reasoning model run long. 0 = the provider's own default. 2500: a full contract draft
+    # or a check report fits (800 cut drafts mid-clause, 2026-12-11); Q&A answers stay ~300.
+    llm_max_output_tokens: int = Field(default=2500, ge=0)
     # Ask OpenRouter to skip a reasoning model's thinking (nemotron chat 18.1 s -> 3-8 s,
     # 2026-10-16); models that don't reason ignore it
     llm_disable_reasoning: bool = True

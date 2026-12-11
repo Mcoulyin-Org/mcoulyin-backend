@@ -217,3 +217,12 @@ def test_split_notes_finds_the_heading_in_any_markdown_form():
         body, notes = split_notes(f"# Contrat\n\nArticle 1.\n\n{heading}\n- Note. [S1]", NOTE)
         assert body == "# Contrat\n\nArticle 1." and notes == ["- Note. [S1]"]
     assert split_notes("# Contrat\n\nArticle 1.", NOTE) == ("# Contrat\n\nArticle 1.", [])
+
+
+async def test_the_models_own_closing_rules_are_dropped(retriever):
+    def drafted(system):
+        return first_draft(system) + "\n\n---\n*\n"
+
+    llm = ScriptedLLM(PLAN, requirements, drafted, CLEAN, verdict(True, True, True))
+    record, _ = await solve(BRIEF, deps=deps(retriever, llm))
+    assert "\n*\n" not in record.answer and record.answer.count("---") == 1  # ours only
