@@ -10,7 +10,7 @@ requirement. Every step goes to the trace.
 
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -371,13 +371,20 @@ async def retrieve_with_governing(
     limit: int,
     *,
     within_only: Sequence[str] = (),
+    scope: Callable[[list[Passage]], Awaitable[list[Passage]]] | None = None,
 ) -> list[Passage]:
     """``first`` passages from every query, then the rest of ``limit`` from the same queries
     inside the text most of the citable ones come from (its amending texts included): the
     general queries find the governing text, its other articles hold the rules they missed.
-    ``within_only`` queries search that second round only, after the others. One ``search``
-    step per round."""
+    ``within_only`` queries search that second round only, after the others. ``scope`` keeps
+    the first round's passages whose text applies, before the governing text is picked. One
+    ``search`` step per round."""
     passages = await retrieve_rules(deps, queries, trace, limit=min(first, limit))
+    dropped: set[str] = set()
+    if scope is not None and passages:
+        found = passages
+        passages = await scope(found)
+        dropped = {p.text_key for p in found} - {p.text_key for p in passages}
     counts = Counter(p.text_key for p in passages if p.article)
     if not counts or len(passages) >= limit:
         return passages
@@ -391,7 +398,7 @@ async def retrieve_with_governing(
         have=passages,
         top_n=GOVERNING_TOP_N,
     )
-    return passages + more
+    return passages + [p for p in more if p.text_key not in dropped]
 
 
 def _clause_queries(clauses: list[Clause]) -> list[str]:

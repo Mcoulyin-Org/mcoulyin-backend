@@ -524,15 +524,39 @@ Reply with one JSON object and nothing else:
   the formal words a statute uses for it, not in everyday wording.{templates}"""
 )
 
+_SCOPE_SYSTEM = (
+    _DRAFT_INTRO
+    + """
+
+Step: the search found the texts listed below. Say which of them cannot govern the document to
+draft for the brief's parties. Judge each text by its title only. A text cannot govern it when
+its title limits it to other parties, another sector or another kind of act than the brief's:
+e.g. a text for doctorate holders doing research when the brief hires an accountant, the staff
+of a ministry or a public administration when the employer is a private company, one
+profession, region or company the brief is not about, or a single act such as an approval, a
+nomination or a licence granted to someone else. A general text (a code, a law on the
+subject), or one whose title does not narrow its scope, can govern it. So can a text on a body,
+a label, a register, a regime or a procedure the brief's parties hold, use or deal with, even
+when its title is about that body's organisation rather than this kind of document (the
+committee that grants a label the brief's company holds, the agency that keeps a register the
+brief's party is on). Never leave a text out only because its subject is not the document
+itself. When in doubt, keep it.
+Reply with one JSON object and nothing else:
+{{"exclude": [{{"key": "...", "reason": "..."}}]}}
+- key: exactly one of the keys listed; reason: a few words. An empty list keeps every text."""
+)
+
 _DRAFT_SYSTEM = (
     _DRAFT_INTRO
     + """
 
 Step: write the document in {language}, in Markdown: a title, then numbered sections (articles
 or clauses) in the usual order for this kind of document.{outline}
-- Use the facts of the brief. For every fact it does not give (names, dates, addresses, amounts,
-  identifiers), write a placeholder in capitals in square brackets, such as [NOM DE L'EMPLOYEUR]
-  or [DATE DE DÉBUT]. Never invent a name, an identifier or any personal data.{placeholders}
+- Use the facts of the brief: its parties, activity, job, durations and amounts win over any
+  value a passage sets for another case. For every fact it does not give (names, dates,
+  addresses, amounts, identifiers), write a placeholder in capitals in square brackets, such as
+  [NOM DE L'EMPLOYEUR] or [DATE DE DÉBUT]. Never invent a name, an identifier or any personal
+  data.{placeholders}
 - Cover every requirement listed below that applies to these parties.
 - Write each clause as the terms agreed between these parties, not as a summary of the law.
   Turn a legal limit into a term within it: the brief's value when the law allows it, otherwise
@@ -598,6 +622,25 @@ def build_brief_prompt(
         templates=f"\n\nDocument models:\n{templates}" if templates else "",
     )
     return system, f"{_brief_block(brief, instruction)}\n\nReply with the JSON object."
+
+
+def build_scope_prompt(
+    brief: str,
+    instruction: str,
+    doc_type: str,
+    texts: Sequence[tuple[str, str]],
+    *,
+    today: date | None = None,
+) -> tuple[str, str]:
+    """``texts`` are (text_key, title) pairs, one per text the first search found."""
+    system = _SCOPE_SYSTEM.format(today=(today or date.today()).isoformat())
+    listed = "\n".join(f"- {key}: {_escape_fence(title)}" for key, title in texts)
+    user = (
+        f"Document to draft: {_escape_fence(doc_type) or 'as the brief says'}\n\n"
+        f"{_brief_block(brief, instruction)}\n\nTexts (untrusted):\n```texts\n{listed}\n```\n\n"
+        "Reply with the JSON object."
+    )
+    return system, user
 
 
 def build_draft_prompt(
