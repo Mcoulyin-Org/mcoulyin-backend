@@ -597,10 +597,11 @@ Branches: `p1/…`, `p2/…` → `main` via small PRs. `make check` green before
 | Sat 08:00–10:00 | Test-set numbers, README (models, costs, run command, gateway), approach note | P3, P4 |
 | Sat 08:00–09:00 | Final index release cut and uploaded (same format as h4.1) | P1 |
 | Sat 10:00 | Demo rehearsal (FR + AR, each flow, open a passage ID live) and a timed 5-min pitch run-through | P4 + all |
-| Sat 10:30 | Final push, both repos public, tag `v1.0`. Fresh-clone check of `make models && make fetch-index && ./run samples.json` + `validate_answers.py`, done by 11:15 | P3 |
+| Sat 10:30 | Final push with the judge `.env` (Q12), both repos public, tag `v1.0`. Fresh-clone check of `make models && make fetch-index && ./run samples.json` + `validate_answers.py`, done by 11:15 | P3 |
 | Sat 11:15 | PDF and demo video public | P4 |
 | Sat 11:30 | The team lead submits the form once every link (repos, release, PDF, video) opens from a logged-out browser. One submission, no resubmit | team lead |
 | **Sat 12:00** | **Coding stops.** Task file arrives → run → validate → send within 45 min | P3 (runs), P2 (watches traces) |
+| After judging | Revoke the judge key (Q12) | P3 |
 
 ---
 
@@ -632,4 +633,4 @@ Branches: `p1/…`, `p2/…` → `main` via small PRs. `make check` green before
 | Q9 | Does the jury's "model we did not choose" re-run use our keys or theirs? Hosted or local? | Gateway design | Any OpenAI-compatible endpoint via `LLM_MODEL` + `*_API_KEY` / `OLLAMA_BASE_URL` |
 | Q10 | Is a paid API tier allowed (just declared with its cost)? | Rate limits in the 45 min | Yes, declared in the README |
 | Q11 | Should a task that asks about pre-2020 law (only partly amended since) be refused or answered from the amendment? | Refusal policy | **Answered 2026-12-11:** only the window counts. Answer from the in-window text if it states the rule, else refuse. Never use the pre-2020 original |
-| Q12 | The announcement says to push our env file. Does that mean working API keys, or the settings without secrets? | Public repo = leaked keys within minutes | `.env` stays gitignored (`make env` writes real secrets into it). We commit `.env.submission` (P3): every run setting the jury needs (`LLM_MODEL`, `OPENAI_BASE_URL`, `QDRANT_URL`, `RUN_*`) with empty key fields; the README says `cp .env.submission .env` and paste a key. If the jury needs a working key: a dedicated low-cap key sent through the submission form, revoked after judging |
+| Q12 | The announcement says to push our env file. Does that mean working API keys, or the settings without secrets? | Public repo = leaked keys within minutes | **Answered 2026-12-11:** "include what the judge needs to run the solution". Decision: the final push commits a `.env` holding the run settings (`LLM_MODEL`, `OPENAI_BASE_URL`, `QDRANT_URL`, `RUN_*`) and **one dedicated judge key**: new, used for nothing else, with a hard spending cap, revoked after judging. P3 writes it from scratch in the 10:30 fresh clone and adds it with `git add -f .env`. Never a teammate's local `.env` (it holds every team key and the `make env` secrets), never committed before 10:30 (git history keeps it). Before 10:30, check GitHub push protection accepts the key's format and the provider doesn't auto-revoke it when it's found in a public repo |

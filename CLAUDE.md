@@ -105,7 +105,7 @@ make dev                              # API on http://localhost:8000 (the UI is 
 
 ## Shared resources (don't burn them)
 
-- **API keys** live in `.env` only, never in code, logs, commits or chat. Rotate one immediately if it leaks. `.env` stays gitignored even for the submission: the jury gets `.env.submission`, with no secrets (PRD Q12).
+- **API keys** live in `.env` only, never in code, logs, commits or chat. Rotate one immediately if it leaks. `.env` stays gitignored. The one exception is the judge `.env` P3 commits in the Sat 10:30 final push: run settings plus one dedicated, capped key, revoked after judging (PRD Q12). Never commit your own `.env`.
 - LLM quota is shared by the team. Use the eval's record/replay mode for re-scoring, and don't run loops over the full test set without telling the team.
 - **joradp.dz:** ≤ 4 concurrent requests, resumable downloads. Download once, then share the PDFs over the local network, never via the repo.
 - The index takes hours to build. Never delete or reindex the shared collection without telling P1.
