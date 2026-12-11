@@ -24,11 +24,11 @@ Officiel 2020-01-01 → 2026-11-30, and the gazette page is one click away.
 
 ## Naming
 
-- **The product name is not chosen yet. Don't spend time on it.** "Mcoulyin" is the team's name
-  and the repo's placeholder name, not the product's.
+- **The product is called Qanun** (chosen 2026-12-11). "Mcoulyin" is the team's name, not the
+  product's.
 - The name must be swappable in one place:
   - Internal package: **`workbench`** (`src/workbench/`). It never changes, whatever the product is called.
-  - Display name: one setting, `APP_NAME` (default `"Legal Workbench"`), read by the UI title, the API title, the run report and the README header. Plus `APP_SLUG` (default `"workbench"`) for the Docker image and compose project names.
+  - Display name: one setting, `APP_NAME` (default `"Qanun"`), read by the UI title, the API title, the run report and the README header. Plus `APP_SLUG` (default `"qanun"`) for the Docker image and compose project names.
   - Never hard-code a product or team name in code, imports, env var prefixes, Docker service names, file names, passage IDs or prompts. Prompts get `APP_NAME` injected if they need a name at all.
   - Renaming later = change `APP_NAME`/`APP_SLUG` + the README title. Nothing else should break. If a rename needs more than that, that's a bug: fix it.
 - Code, identifiers, commit messages, PR text and docs don't reference the names of earlier

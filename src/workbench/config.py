@@ -8,8 +8,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # The product name is not chosen yet: it lives here only, so a rename touches nothing else.
-    app_name: str = "Legal Workbench"
+    # The product name (APP_NAME): the API title. A rename touches nothing else in the code.
+    app_name: str = "Qanun"
 
     # Key pools: a comma-separated list gives each credential its own daily
     # quota, per-minute window and cool-down. The singular GEMINI_API_KEY / OPENROUTER_API_KEY

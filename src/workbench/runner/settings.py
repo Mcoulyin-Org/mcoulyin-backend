@@ -25,7 +25,7 @@ class RunnerSettings(BaseSettings):
     # Run the claim verifier on every cited answer (disable for A/B evals).
     verify: bool = True
     # Display name for the run report; shared with the API and UI.
-    app_name: str = Field(default="Legal Workbench", validation_alias="APP_NAME")
+    app_name: str = Field(default="Qanun", validation_alias="APP_NAME")
 
     @field_validator("qdrant_path", mode="before")
     @classmethod

@@ -1,5 +1,5 @@
 # Compose project and image names follow APP_SLUG, so a product rename is one variable.
-name: ${APP_SLUG:-workbench}
+name: ${APP_SLUG:-qanun}
 
 services:
   qdrant:
