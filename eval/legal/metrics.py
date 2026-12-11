@@ -16,6 +16,8 @@ from workbench.legal.models import PASSAGE_ID_RE, AnswerRecord, Citation, Langua
 from workbench.text.lang import detect_language
 
 _THOUSANDS = re.compile(r"(?<=\d)[ ,.\u00a0\u202f](?=\d{3}(?!\d))")
+# French typography puts a (thin) space before "%": "30 %" is "30%".
+_PERCENT_SPACE = re.compile(r"(?<=\d)[ \u00a0\u202f]+(?=%)")
 _INLINE_REF = re.compile(
     r"\((?:Loi|Ordonnance|Décret|Arrêté|Décision|Avis|Rectificatif|"
     r"القانون|الأمر|المرسوم|القرار|المقرر|الرأي|الاستدراك)[^)]*\)",
@@ -222,12 +224,16 @@ def alce_citation_metrics(claims: Sequence[ClaimAttribution]) -> dict[str, float
 # --- C. Legal Q&A & Refusal metrics -------------------------------------------
 
 
+def _norm_fact(text: str) -> str:
+    return fold(_PERCENT_SPACE.sub("", _THOUSANDS.sub("", text)))
+
+
 def gold_match(answer: str, gold: Sequence[str]) -> tuple[bool, list[str]]:
     """Return whether all folded gold facts appear in ``answer`` (normalizing thousands)."""
     if not gold:
         return True, []
-    norm_ans = fold(_THOUSANDS.sub("", answer))
-    missing = [g for g in gold if fold(_THOUSANDS.sub("", g)) not in norm_ans]
+    norm_ans = _norm_fact(answer)
+    missing = [g for g in gold if _norm_fact(g) not in norm_ans]
     return not missing, missing
 
 
