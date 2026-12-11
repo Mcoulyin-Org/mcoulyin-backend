@@ -221,7 +221,7 @@ class PassageRetriever:
             return []
         texts = [
             rerank_text(
-                h.passage.citation_text,
+                (self.settings.rerank_title and h.passage.text_title) or h.passage.citation_text,
                 (*h.passage.section_path, h.passage.article_label),
                 h.passage.text,
             )

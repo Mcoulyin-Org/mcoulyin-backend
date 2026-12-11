@@ -50,6 +50,20 @@ async def test_rerank_keeps_top_n_best_first(retriever):
     assert [h.score for h in hits] == sorted((h.score for h in hits), reverse=True)
 
 
+@pytest.mark.parametrize("with_title", [False, True])
+async def test_the_reranker_header_starts_with_the_citation_or_the_full_title(
+    retriever, with_title
+):
+    retriever.settings = retriever.settings.model_copy(update={"rerank_title": with_title})
+    hits = await retriever.search("période d'essai des cadres")
+    await retriever.rerank("période d'essai des cadres", hits)
+    _, texts = retriever.reranker.calls[-1]
+    for hit, text in zip(hits, texts, strict=False):
+        p = hit.passage
+        header = text.split("\n\n", 1)[0]
+        assert header.startswith(p.text_title if with_title else p.citation_text)
+
+
 async def test_filters_restrict_the_search(retriever):
     arabic = await retriever.search("عقد العمل", where=PassageFilter(language="ar"))
     assert arabic and {h.passage.language for h in arabic} == {"ar"}
