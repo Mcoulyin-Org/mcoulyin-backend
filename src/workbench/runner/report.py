@@ -29,6 +29,8 @@ def render_report(
     resumed_count: int,
     deadline_triggered: bool,
     call_counts: Mapping[str, int] | None = None,
+    retried_fallbacks: int = 0,
+    recovered_fallbacks: int = 0,
 ) -> str:
     """Summarize timings, refusals, token usage and providers used."""
     total = len(records)
@@ -54,6 +56,7 @@ def render_report(
         f"- **Answers file:** `{output_path}`",
         f"- **Wall time:** {wall_s:.2f} s",
         f"- **Resumed from checkpoint:** {resumed_count}/{total}",
+        f"- **Fallback retries:** {recovered_fallbacks}/{retried_fallbacks} recovered",
         f"- **Watchdog triggered:** {'yes' if deadline_triggered else 'no'}",
         "",
         "## Summary",
