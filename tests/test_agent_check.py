@@ -397,6 +397,44 @@ async def test_article_passages_come_before_annex_parts_that_cannot_be_cited():
     assert len(capped) == 3  # a draft keeps a smaller context than a check
 
 
+async def test_the_check_and_draft_passage_caps_come_from_settings(monkeypatch):
+    from types import SimpleNamespace
+
+    from workbench.agent.check import retrieve_rules
+    from workbench.agent.draft import _rules
+    from workbench.config import get_settings
+    from workbench.legal.models import Trace
+    from workbench.retrieval.passages import PassageHit
+
+    pool = [ART12BIS.model_copy(update={"passage_id": f"p.{i}", "part": i}) for i in range(60)]
+
+    class Retriever:
+        async def retrieve(self, query, top_n, **_):
+            start = int(query[1:]) * top_n
+            return [PassageHit(p, 1.0, i) for i, p in enumerate(pool[start : start + top_n])]
+
+        async def article(self, passage):
+            return [passage]
+
+    deps = SimpleNamespace(retriever=Retriever())
+    queries = [f"q{i}" for i in range(12)]
+    trace = Trace(task_id="d", task_kind="document", language="fr", model="test")
+
+    get_settings.cache_clear()
+    assert len(await retrieve_rules(deps, queries, trace)) == 32  # the default
+    monkeypatch.setenv("CHECK_MAX_PASSAGES", "10")
+    monkeypatch.setenv("DRAFT_MAX_PASSAGES", "12")
+    get_settings.cache_clear()
+    try:
+        assert len(await retrieve_rules(deps, queries, trace)) == 10
+        # Below the first search's 16, the draft stops after that search
+        assert len(await _rules(deps, queries, trace)) == 12
+    finally:
+        monkeypatch.delenv("CHECK_MAX_PASSAGES")
+        monkeypatch.delenv("DRAFT_MAX_PASSAGES")
+        get_settings.cache_clear()
+
+
 async def test_the_planned_queries_search_before_the_generic_instruction(retriever):
     llm = ScriptedLLM(CLASSIFY, requirements, DEFECTS, verdict(True, True, True, True))
     _, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))

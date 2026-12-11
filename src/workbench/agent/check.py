@@ -21,6 +21,7 @@ from workbench.agent.document import Clause, find_quote, read_document, split_cl
 from workbench.agent.language import script_language
 from workbench.agent.verify import verify_claims
 from workbench.answer import cite, cited_labels
+from workbench.config import get_settings
 from workbench.legal.models import AnswerRecord, Citation, Language, Passage, Task, Trace
 from workbench.llm.prompts import (
     build_check_prompt,
@@ -37,7 +38,7 @@ PER_QUERY_TOP_N = 5
 # 16 left the rule of a clause worded unlike the law out; ~15 queries (6 planned + 1 per clause)
 # into 24 kept each query's top 1-2 only. 32 on P4's 8 test documents (2026-12-11): defects
 # cited 21/28 and 20/28 at 24 -> 23/28, loi-23-12 art. 76 found. Drafts keep 24 (13 vs 16/34).
-MAX_PASSAGES = 32
+# The cap is the CHECK_MAX_PASSAGES setting (default 32).
 # A second round inside the governing text (as drafts do) retrieved more planted defects on
 # fixed queries (15/19 -> 18 at 20 + 12) but not end to end on P4's 8 documents (23/29 strict
 # either way, 2026-12-11): the smaller first round lost a second text's article. One round here.
@@ -309,7 +310,7 @@ async def retrieve_rules(
     deps: AgentDeps,
     queries: list[str],
     trace: Trace,
-    limit: int = MAX_PASSAGES,
+    limit: int | None = None,
     *,
     within: tuple[str, ...] = (),
     have: list[Passage] | None = None,
@@ -324,6 +325,8 @@ async def retrieve_rules(
     ``within`` restricts the search to those texts and the texts amending them. Passages in
     ``have`` are not taken again, and only the new ones are returned.
     """
+    if limit is None:
+        limit = get_settings().check_max_passages
     started = time.perf_counter()
     ordered = [*queries[1:], *queries[:1]] if len(queries) > 1 else list(queries)
     scope = {"where": PassageFilter(text_keys=within, amending=True)} if within else {}
@@ -364,13 +367,13 @@ async def retrieve_with_governing(
     queries: list[str],
     trace: Trace,
     first: int,
-    limit: int = MAX_PASSAGES,
+    limit: int,
 ) -> list[Passage]:
     """``first`` passages from every query, then the rest of ``limit`` from the same queries
     inside the text most of the citable ones come from (its amending texts included): the
     general queries find the governing text, its other articles hold the rules they missed.
     One ``search`` step per round."""
-    passages = await retrieve_rules(deps, queries, trace, limit=first)
+    passages = await retrieve_rules(deps, queries, trace, limit=min(first, limit))
     counts = Counter(p.text_key for p in passages if p.article)
     if not counts or len(passages) >= limit:
         return passages

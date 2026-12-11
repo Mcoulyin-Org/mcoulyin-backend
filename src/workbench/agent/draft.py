@@ -33,6 +33,7 @@ from workbench.agent.draft_templates import (
 )
 from workbench.agent.verify import verify_reply
 from workbench.answer import cited_labels, render_legal, strip_labels
+from workbench.config import get_settings
 from workbench.legal.models import AnswerRecord, Language, Passage, Task, Trace
 from workbench.llm.prompts import (
     NOTES_HEADING,
@@ -43,7 +44,8 @@ from workbench.llm.prompts import (
 
 MAX_LLM_CALLS = 15
 MAX_QUERIES = 6
-MAX_PASSAGES = 24  # the check's 32 cost drafts 3 of 34 expected obligations (2026-12-11)
+# The cap is the DRAFT_MAX_PASSAGES setting (default 24): the check's 32 cost drafts 3 of 34
+# expected obligations (2026-12-11).
 # The first search finds the text the document falls under, but only a few of its articles: the
 # rest of the budget searches the same queries inside that text (dev briefs: 17 -> 22 of 34
 # expected articles retrieved, 2026-12-11). Two texts instead of one: 20.
@@ -175,7 +177,8 @@ async def _rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Pass
     governing text. The brief, not the instruction, searches: it names the parties' status and
     the facts ("domicilie son activité à son lieu de résidence"), the instruction only the task
     ("Rédige ce document…")."""
-    return await retrieve_with_governing(deps, queries, trace, FIRST_PASSAGES, MAX_PASSAGES)
+    cap = get_settings().draft_max_passages
+    return await retrieve_with_governing(deps, queries, trace, FIRST_PASSAGES, cap)
 
 
 def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:
