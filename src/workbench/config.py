@@ -151,6 +151,14 @@ class Settings(BaseSettings):
     gate_threshold: float | None = None
     chat_rate_limit_requests: int = Field(default=20, gt=0)
     chat_rate_limit_window_s: int = Field(default=60, gt=0)
+    # The web UI lives in its own repo and calls the API from another origin: comma-separated
+    # origins it may call from (Vite and Next dev servers by default); empty = no CORS
+    cors_origins: str = "http://localhost:5173,http://localhost:3000"
+    # Where scripts/jo_scrape.py writes the gazette, as {year}/F2020001.pdf (the "open the page"
+    # link of the passage panel)
+    gazette_pdf_dir: Path = Path("data/pdf")
+    # A checked document is held only while its task runs; larger uploads are refused
+    task_upload_max_mb: int = Field(default=20, gt=0)
     log_level: str = "INFO"
 
     @field_validator("gate_threshold", "llm_temperature", mode="before")
