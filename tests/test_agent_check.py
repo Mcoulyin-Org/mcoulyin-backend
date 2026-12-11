@@ -428,7 +428,7 @@ async def test_the_check_and_draft_passage_caps_come_from_settings(monkeypatch):
     try:
         assert len(await retrieve_rules(deps, queries, trace)) == 10
         # Below the first search's 16, the draft stops after that search
-        assert len(await _rules(deps, queries, trace)) == 12
+        assert len(await _rules(deps, queries, [], trace)) == 12
     finally:
         monkeypatch.delenv("CHECK_MAX_PASSAGES")
         monkeypatch.delenv("DRAFT_MAX_PASSAGES")

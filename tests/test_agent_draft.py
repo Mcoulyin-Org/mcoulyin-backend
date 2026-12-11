@@ -10,6 +10,7 @@ from tests.test_agent_qa import ScriptedLLM, label_of
 from tests.test_agent_verify import verdict
 from workbench.agent import AgentDeps, solve
 from workbench.agent.draft import split_notes
+from workbench.agent.draft_templates import by_key
 from workbench.legal.models import Citation, Task
 from workbench.llm.client import GenerationResult, GenerationUsage
 
@@ -120,6 +121,11 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
     assert first.detail["queries"][-1] == BRIEF.brief  # the brief searches, not the instruction
     assert governing.detail["filter"] == ["loi-25-9001"]  # most citable passages come from it
     assert not set(first.passages) & set(governing.passages)
+    template = by_key(trace.steps[0].title.split("(")[1].split(")")[0])
+    sections = [f"{s} {template.name['fr']}" for s in template.sections["fr"]]
+    # one query per template section, in the governing text only, after the planned ones
+    assert governing.detail["queries"][-len(sections) - 1 : -1] == sections
+    assert not set(sections) & set(first.detail["queries"])
 
     ready = trace.steps[-1].detail  # what the UI shows, in parts
     assert (
