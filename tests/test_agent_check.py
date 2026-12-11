@@ -207,7 +207,10 @@ async def test_the_checklist_sees_the_document_outline(retriever):
 
 def test_one_clause_flagged_twice_under_one_text_is_one_finding_citing_both_articles():
     clause = Clause("C4", "Obligations fiscales", "dispensé de tout NIF et de toute déclaration", 1)
-    passages = [SimpleNamespace(text_key=k) for k in ("loi-22-23", "loi-22-23", "dex-21-204")]
+    passages = [
+        SimpleNamespace(text_key=k, article=a)
+        for k, a in (("loi-22-23", "10"), ("loi-22-23", "11"), ("dex-21-204", "3"))
+    ]
     nif = Requirement(1, "Obtenir un NIF.", (1,))
     returns = Requirement(2, "Déclarer le chiffre d'affaires.", (1,))
     social = Requirement(3, "Se déclarer à la sécurité sociale.", (2,))
@@ -224,11 +227,33 @@ def test_one_clause_flagged_twice_under_one_text_is_one_finding_citing_both_arti
     assert [(f.requirement.id, f.status, f.issue) for f in kept] == [
         (1, "contradicted", "a c e"),  # the three rules of one text on one clause
         (4, "contradicted", "g"),  # another text: another finding
-        (1, "missing", "i"),
-        (2, "missing", "k"),  # a missing mention has no clause to repeat
+        (1, "missing", "i k"),  # two missing rules of one article: one missing clause
     ]
     assert kept[0].requirement.labels == (1, 2)  # cites both articles of the text
     assert kept[0].issue == "a c e" and kept[0].fix == "b d f"  # no rule's issue is lost
+
+
+def test_missing_rules_of_one_article_are_one_finding_and_other_articles_stay_apart():
+    passages = [SimpleNamespace(text_key="loi-23-12", article=a) for a in ("60", "60", "84", "85")]
+    local = Requirement(1, "Préférer le produit local.", (1,))
+    environment = Requirement(2, "Protéger l'environnement.", (2,))  # another part of art. 60
+    force = Requirement(3, "La force majeure suspend les délais.", (3,))
+    penalties = Requirement(4, "Pas de pénalités en cas de force majeure.", (3,))
+    other = Requirement(5, "Une règle des articles 84 et 85.", (3, 4))
+    findings = [
+        Finding(local, "missing", None, "", "Pas de produit local.", "Ajouter A."),
+        Finding(force, "missing", None, "", "Pas de force majeure.", "Ajouter B."),
+        Finding(environment, "missing", None, "", "Pas d'environnement.", "Ajouter C."),
+        Finding(penalties, "missing", None, "", "Pas d'exonération.", "Ajouter D."),
+        Finding(other, "missing", None, "", "Autre.", "Ajouter E."),
+    ]
+    kept = _merge_repeats(findings, passages)
+    assert [(f.requirement.id, f.issue) for f in kept] == [
+        (1, "Pas de produit local. Pas d'environnement."),  # both art. 60
+        (3, "Pas de force majeure. Pas d'exonération."),  # both art. 84
+        (5, "Autre."),  # arts. 84 and 85: not the same articles
+    ]
+    assert kept[0].fix == "Ajouter A. Ajouter C."
 
 
 def test_a_repeated_issue_is_not_written_twice():
