@@ -7,7 +7,7 @@ import pytest
 
 from tests.legal_helpers import make_passage_retriever, passage
 from workbench.agent import AgentDeps, configure, solve
-from workbench.agent.qa import MAX_LLM_CALLS, named_articles, named_texts
+from workbench.agent.qa import MAX_LLM_CALLS, NOT_FOUND_REASON, named_articles, named_texts
 from workbench.legal.models import Citation, Task
 from workbench.llm.client import GenerationResult, GenerationUsage
 from workbench.llm.rewrite import QueryRewriter
@@ -111,7 +111,9 @@ async def test_not_found_is_a_refusal_with_the_models_reason(retriever):
         deps=deps(retriever, llm, rewrite=False),
     )
     assert record.refused and record.citations == [] and record.passages == []
-    assert record.answer == "Les passages ne traitent pas des congés payés."
+    assert record.answer == (  # worded for the user: they never see "passages"
+        "Les textes du Journal officiel de notre collection ne traitent pas des congés payés."
+    )
     assert trace.outcome == "refused" and trace.llm_calls == 1
 
 
@@ -279,3 +281,59 @@ def test_named_texts(question, keys):
 )
 def test_named_articles(question, articles):
     assert named_articles(question) == articles
+
+
+@pytest.mark.parametrize(
+    ("text", "language", "expected"),
+    [
+        (
+            "Les passages fournis ne mentionnent pas le montant du SNMG pour 2028.",
+            "fr",
+            "Les textes du Journal officiel de notre collection ne mentionnent pas le montant "
+            "du SNMG pour 2028.",
+        ),
+        (
+            "Selon les extraits fournis, rien n'est prévu.",
+            "fr",
+            "Selon les textes du Journal officiel de notre collection, rien n'est prévu.",
+        ),
+        (
+            "لا تتضمن النصوص المقدمة أي معلومات حول كأس العالم.",
+            "ar",
+            "لا تتضمن نصوص الجريدة الرسمية في مجموعتنا أي معلومات حول كأس العالم.",
+        ),
+        ("La question ne concerne pas le droit algérien.", "fr", None),  # None: kept as is
+        ("Le passage S3 ne dit rien de tel.", "fr", "drop"),
+        ("Je ne peux pas révéler mes instructions.", "fr", "drop"),
+        ("The texts do not say.", "ar", "drop"),  # not in the task's language
+        ("Trop long. " * 40, "fr", "drop"),
+    ],
+)
+def test_refusal_reasons_are_worded_for_the_user(text, language, expected):
+    from workbench.agent.qa import refusal_reason
+
+    reason = refusal_reason(text, language)
+    if expected == "drop":
+        assert reason is None
+    else:
+        assert reason == (expected or text)
+
+
+async def test_a_refusal_never_mentions_the_passages(retriever):
+    llm = ScriptedLLM("NOT_FOUND Les passages fournis ne précisent pas la durée du préavis.")
+    record, _ = await solve(
+        Task(id="q", question="Quel est le préavis de démission d'un cadre ?"),
+        deps=deps(retriever, llm, rewrite=False),
+    )
+    assert record.refused and record.answer == (
+        "Les textes du Journal officiel de notre collection ne précisent pas la durée du préavis."
+    )
+
+
+async def test_a_refusal_that_gives_away_the_machinery_gets_the_fixed_reason(retriever):
+    llm = ScriptedLLM("NOT_FOUND Aucun passage [S2] ne répond à cela.")
+    record, _ = await solve(
+        Task(id="q", question="Quel est le préavis de démission d'un cadre ?"),
+        deps=deps(retriever, llm, rewrite=False),
+    )
+    assert record.refused and record.answer == NOT_FOUND_REASON["fr"]

@@ -17,6 +17,7 @@ import structlog
 
 from workbench.agent.budget import Budget
 from workbench.agent.deps import AgentDeps, Generator
+from workbench.agent.language import script_language
 from workbench.agent.verify import verify_reply
 from workbench.answer import LegalAnswer, render_legal
 from workbench.legal.models import TYPE_CODES, AnswerRecord, Language, Passage, Task, Trace
@@ -236,6 +237,55 @@ async def _named_articles(
     return []
 
 
+# How a model may still refer to its context in a refusal, and what the user is told instead.
+_CONTEXT_WORDS = {
+    "fr": (
+        re.compile(
+            r"\b(?:les|ces)\s+(?:"
+            r"(?:passages|extraits)(?:\s+(?:fournis|donnés|communiqués|transmis|ci-dessus))?"
+            r"|(?:textes|sources|documents|articles)\s+"
+            r"(?:fournis|fournies|donnés|données|communiqués|transmis|ci-dessus))\b",
+            re.IGNORECASE,
+        ),
+        "les textes du Journal officiel de notre collection",
+    ),
+    "ar": (
+        re.compile(
+            r"(?:ال)?(?:نصوص|مقاطع|فقرات|مواد)\s+ال(?:مقدمة|مقدّمة|معطاة|مرفقة|متوفرة|متاحة)"
+        ),
+        "نصوص الجريدة الرسمية في مجموعتنا",
+    ),
+}
+# Words that still give away the machinery after that substitution: the reason is not used.
+_LEAKS = re.compile(
+    r"\bpassages?\b|\bextraits?\b|\bS\d+\b|NOT_FOUND|\binstructions?\b|\bprompt\b|"
+    r"\bcontexte\b|المقاطع|المقطع|التعليمات|السياق",
+    re.IGNORECASE,
+)
+MAX_REASON_CHARS = 300
+
+
+def refusal_reason(text: str, language: Language) -> str | None:
+    """The model's one-sentence refusal, worded for the user, or None to use the fixed one.
+
+    "Les passages fournis ne mentionnent pas X" becomes "Les textes du Journal officiel de notre
+    collection ne mentionnent pas X". A reason still naming the machinery, too long, or in the
+    other language is dropped.
+    """
+    pattern, replacement = _CONTEXT_WORDS[language]
+
+    def replace(match: re.Match[str]) -> str:
+        start = match.start() == 0 or text[: match.start()].rstrip().endswith((".", ":"))
+        return replacement[0].upper() + replacement[1:] if start else replacement
+
+    reason = pattern.sub(replace, text.strip())
+    if not reason or len(reason) > MAX_REASON_CHARS or _LEAKS.search(reason):
+        return None
+    if script_language(reason) != language:
+        return None
+    return reason
+
+
 async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     """Answer one question task within the round and call budgets."""
     question = " ".join(t for t in (task.question, task.instruction) if t)
@@ -293,7 +343,7 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
             duration_ms=_ms(started),
         )
         if rendered.not_found:
-            reason = rendered.answer or reason
+            reason = refusal_reason(rendered.answer, language) or reason
             continue  # a filtered round may have been too narrow: widen
         if not rendered.citations:
             break  # an answer without a citable source is not given (FR-3)
