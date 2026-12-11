@@ -77,8 +77,6 @@ class Provider:
     key_id: str = ""
     daily_tokens: int = 0  # per-day token cap (Groq's TPD); 0 = no known cap
     quota_reset_tz: str = "UTC"  # the zone its daily counter resets in (Gemini: Pacific)
-    unlimited: bool = False  # True for local providers (Ollama): no daily quota file
-    timeout_s: float | None = None  # per-provider timeout override; None uses llm_timeout_s
 
 
 @dataclass(frozen=True)
@@ -101,18 +99,10 @@ class GenerationResult:
     error: str | None = None
     provider: str | None = None  # which provider answered (logged, never sent to clients)
     retry_after_s: float | None = None  # the provider's own hint on a 429, when it gave one
-    model: str | None = None  # which model answered (for trace and run_report.md)
 
     @property
     def ok(self) -> bool:
         return self.text is not None and self.error is None
-
-    @property
-    def model_id(self) -> str:
-        """``provider/model`` label for traces and run reports."""
-        if self.provider and self.model:
-            return f"{self.provider}/{self.model}"
-        return self.provider or self.model or "none/none"
 
 
 ClientFactory = Callable[..., OpenAIClient]
@@ -135,11 +125,6 @@ class OpenRouterClient:
         self.api_key = provider.api_key if provider else self.settings.openrouter_api_key
         self.base_url = provider.base_url if provider else OPENROUTER_BASE_URL
         self.model = provider.model if provider else self.settings.openrouter_model
-        self.timeout_s = (
-            provider.timeout_s
-            if provider is not None and provider.timeout_s is not None
-            else self.settings.llm_timeout_s
-        )
         self._client = client
         self._client_factory = client_factory
         self._async_client_factory = async_client_factory
@@ -153,7 +138,7 @@ class OpenRouterClient:
         client = self._client or self._client_factory(
             api_key=self.api_key,
             base_url=self.base_url,
-            timeout=self.timeout_s,
+            timeout=self.settings.llm_timeout_s,
             max_retries=0,
         )
         try:
@@ -173,10 +158,8 @@ class OpenRouterClient:
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "timeout": self.timeout_s,
+            "timeout": self.settings.llm_timeout_s,
         }
-        if self.settings.llm_temperature is not None:
-            request["temperature"] = self.settings.llm_temperature
         if self.settings.llm_max_output_tokens:
             request["max_tokens"] = self.settings.llm_max_output_tokens
         if self.provider is not None:
@@ -203,7 +186,7 @@ class OpenRouterClient:
             self._async_client = self._async_client_factory(
                 api_key=self.api_key,
                 base_url=self.base_url,
-                timeout=self.timeout_s,
+                timeout=self.settings.llm_timeout_s,
                 max_retries=0,
             )
         parts: list[str] = []

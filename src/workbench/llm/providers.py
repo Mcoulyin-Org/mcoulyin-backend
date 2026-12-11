@@ -36,7 +36,7 @@ from threading import Lock
 
 import structlog
 
-from workbench.config import Settings, get_settings
+from workbench.config import Settings
 from workbench.llm.client import (
     OPENROUTER_BASE_URL,
     GenerationResult,
@@ -51,9 +51,6 @@ log = structlog.get_logger(__name__)
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 CLOUDFLARE_BASE_URL = "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-OLLAMA_BASE_URL = "http://localhost:11434/v1"
-OPENAI_BASE_URL = "https://api.openai.com/v1"
-SUPPORTED_PROVIDERS = frozenset({"gemini", "groq", "cloudflare", "openrouter", "ollama", "openai"})
 # An empty reply counts: qwen at reasoning_effort="low" spent its output on thinking and returned
 # no content, and retrying that same row every question burns the day without ever answering.
 _FAILURES = {
@@ -89,35 +86,13 @@ _GROQ_EFFORT = {
 }
 
 
-def parse_llm_model(spec: str) -> tuple[str, str]:
-    """Parse ``LLM_MODEL=<provider>/<model>``, splitting on the first slash only."""
-    provider, sep, model = spec.strip().partition("/")
-    provider = provider.strip().lower()
-    model = model.strip()
-    if not sep or not provider or not model:
-        raise ValueError(
-            f"LLM_MODEL must be '<provider>/<model>', e.g. 'ollama/qwen3:8b', got {spec!r}"
-        )
-    if provider not in SUPPORTED_PROVIDERS:
-        allowed = ", ".join(sorted(SUPPORTED_PROVIDERS))
-        raise ValueError(f"unknown LLM_MODEL provider {provider!r}; expected one of: {allowed}")
-    return provider, model
-
-
-def build_gateway(settings: Settings | None = None) -> ProviderChain | None:
-    """Single entry point for all LLM calls (Q&A, check, draft, verifier, rewrite)."""
-    cfg = settings or get_settings()
-    providers = answer_providers(cfg)
-    return ProviderChain(cfg, providers) if providers else None
-
-
 def answer_providers(settings: Settings) -> list[Provider]:
-    """Configured credentials for the answer call, or the ``LLM_MODEL`` gateway override."""
+    """Configured credentials for the answer call, in ``LLM_PROVIDERS`` order."""
     return _ordered(settings, rewrite=False)
 
 
 def rewrite_providers(settings: Settings) -> list[Provider]:
-    """The same pools, led by Gemini's cheaper rewrite model (or ``LLM_MODEL``)."""
+    """The same pools in the same order, led by Gemini's cheaper rewrite model."""
     return _ordered(settings, rewrite=True)
 
 
@@ -128,7 +103,7 @@ def daily_calls(settings: Settings) -> int:
     pools (see ``_ordered``): summing the answer chain and the rewrite chain apart would promise
     twice the requests the free tiers actually allow.
     """
-    return sum(p.daily_limit for p in answer_providers(settings) if not p.unlimited)
+    return sum(p.daily_limit for p in answer_providers(settings))
 
 
 def pool_sizes(settings: Settings) -> dict[str, int]:
@@ -142,11 +117,10 @@ def pool_sizes(settings: Settings) -> dict[str, int]:
 def _ordered(settings: Settings, *, rewrite: bool) -> list[Provider]:
     """Every credential of a provider, grouped in ``LLM_PROVIDERS`` order.
 
-    When ``LLM_MODEL=<provider>/<model>`` is set, it overrides the chain for every call (answer,
-    rewrite, agent, verifier) with that exact provider and model only.
+    Each call leads with the model picked for it and keeps the other call's models as its last
+    fallback, in the same order, so a spent pool on one side does not leave that call without a
+    provider while the other side still has quota.
     """
-    if settings.llm_model.strip():
-        return _override_providers(settings, settings.llm_model)
     names = [n.strip().lower() for n in settings.llm_providers.split(",") if n.strip()]
     configured = _configured(settings, rewrite=rewrite)
     primary = [p for name in names for p in configured if p.name == name]
@@ -158,120 +132,6 @@ def _ordered(settings: Settings, *, rewrite: bool) -> list[Provider]:
         if p.name == name and _slot_id(p) not in taken
     ]
     return primary + spare
-
-
-def _override_providers(settings: Settings, spec: str) -> list[Provider]:
-    """Build slot(s) for the single ``LLM_MODEL=<provider>/<model>`` gateway override."""
-    provider, model = parse_llm_model(spec)
-    providers = _build_for_provider(settings, provider, model)
-    if not providers:
-        log.warning("llm_model_missing_credentials", provider=provider, model=model)
-    return providers
-
-
-def _build_for_provider(settings: Settings, provider: str, model: str) -> list[Provider]:
-    if provider == "ollama":
-        return [
-            Provider(
-                name="ollama",
-                base_url=settings.ollama_base_url,
-                api_key="ollama",
-                model=model,
-                daily_limit=0,
-                extra={"seed": 0},
-                unlimited=True,
-                timeout_s=settings.ollama_timeout_s,
-            )
-        ]
-    if provider == "gemini":
-        effort = settings.gemini_reasoning_effort.strip() or _GEMINI_EFFORT.get(model, "")
-        return [
-            Provider(
-                name="gemini",
-                base_url=GEMINI_BASE_URL,
-                api_key=key,
-                model=model,
-                daily_limit=settings.gemini_daily_limit,
-                extra={"reasoning_effort": effort}
-                if effort and settings.llm_disable_reasoning
-                else {},
-                rpm=settings.gemini_rpm,
-                key_id=_key_id(key),
-                quota_reset_tz=settings.gemini_quota_reset_tz,
-            )
-            for key in _keys(settings.gemini_api_key, settings.gemini_api_keys)
-        ]
-    if provider == "groq":
-        effort = settings.groq_reasoning_effort.strip() or _GROQ_EFFORT.get(model, "")
-        return [
-            Provider(
-                name="groq",
-                base_url=GROQ_BASE_URL,
-                api_key=key,
-                model=model,
-                daily_limit=settings.groq_daily_limit,
-                rpm=settings.groq_rpm,
-                tpm=settings.groq_tpm,
-                key_id=_key_id(key),
-                daily_tokens=settings.groq_daily_tokens,
-                extra={"reasoning_effort": effort}
-                if effort and settings.llm_disable_reasoning
-                else {},
-            )
-            for key in _keys(settings.groq_api_key, settings.groq_api_keys)
-        ]
-    if provider == "cloudflare":
-        extra = (
-            {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
-            if settings.llm_disable_reasoning
-            else {}
-        )
-        return [
-            Provider(
-                name="cloudflare",
-                base_url=CLOUDFLARE_BASE_URL.format(account_id=account_id),
-                api_key=token,
-                model=model,
-                daily_limit=settings.cloudflare_daily_limit,
-                rpm=settings.cloudflare_rpm,
-                extra=extra,
-                key_id=_key_id(token),
-            )
-            for account_id, token in _cloudflare_accounts(settings)
-        ]
-    if provider == "openrouter":
-        extra = (
-            {"extra_body": {"reasoning": {"enabled": False}}}
-            if settings.llm_disable_reasoning
-            else {}
-        )
-        return [
-            Provider(
-                name="openrouter",
-                base_url=OPENROUTER_BASE_URL,
-                api_key=key,
-                model=model,
-                daily_limit=settings.openrouter_daily_limit,
-                rpm=settings.openrouter_rpm,
-                extra=extra,
-                key_id=_key_id(key),
-            )
-            for key in _keys(settings.openrouter_api_key, settings.openrouter_api_keys)
-        ]
-    if provider == "openai":
-        return [
-            Provider(
-                name="openai",
-                base_url=settings.openai_base_url,
-                api_key=key,
-                model=model,
-                daily_limit=0,
-                key_id=_key_id(key),
-                unlimited=True,
-            )
-            for key in _keys(settings.openai_api_key, settings.openai_api_keys)
-        ]
-    return []
 
 
 def _slot_id(provider: Provider) -> tuple[str, str, str]:
@@ -355,10 +215,6 @@ def _configured(settings: Settings, *, rewrite: bool) -> list[Provider]:
                 key_id=_key_id(key),
             )
         )
-    if settings.ollama_model.strip():
-        providers.extend(_build_for_provider(settings, "ollama", settings.ollama_model.strip()))
-    if settings.openai_model.strip():
-        providers.extend(_build_for_provider(settings, "openai", settings.openai_model.strip()))
     return providers
 
 
@@ -407,7 +263,7 @@ def _key_id(key: str) -> str:
 class _Slot:
     provider: Provider
     client: OpenRouterClient
-    quota: DailyQuota | None
+    quota: DailyQuota
     blocked_until: float = 0.0
     level: int = 0  # consecutive failures, drives the escalating cool-down
     last_used: float = 0.0
@@ -415,10 +271,6 @@ class _Slot:
     @property
     def key(self) -> tuple[str, str, str]:
         return (self.provider.name, self.provider.model, self.provider.key_id)
-
-    @property
-    def used_today(self) -> int:
-        return self.quota.used if self.quota is not None else 0
 
 
 class ProviderChain:
@@ -449,9 +301,7 @@ class ProviderChain:
         self._sticky_uses = 0
         self._rewrite: ProviderChain | None = None
 
-    def _quota(self, provider: Provider) -> DailyQuota | None:
-        if provider.unlimited:
-            return None
+    def _quota(self, provider: Provider) -> DailyQuota:
         model = provider.model.replace("/", "_").replace("@", "")
         suffix = f"__{provider.key_id}" if provider.key_id else ""
         return DailyQuota(
@@ -490,7 +340,7 @@ class ProviderChain:
                 for slot in self._candidates(candidates):
                     if not self._available(slot, now, cost):
                         continue
-                    if slot.quota is None or slot.quota.acquire():
+                    if slot.quota.acquire():
                         slot.last_used = now
                         self._recent[slot.key].append((now, cost))
                         self._remember(slot)
@@ -524,9 +374,9 @@ class ProviderChain:
                 and any(s is sticky for s in candidates)
             ):
                 return [sticky, *(s for s in candidates if s is not sticky)]
-            return sorted(candidates, key=lambda s: (s.last_used, s.used_today))
+            return sorted(candidates, key=lambda s: (s.last_used, s.quota.used))
         # least-used: the credential with the fewest calls today, then the oldest one
-        return sorted(candidates, key=lambda s: (s.used_today, s.last_used))
+        return sorted(candidates, key=lambda s: (s.quota.used, s.last_used))
 
     def _remember(self, slot: _Slot) -> None:
         if self._sticky is slot:
@@ -550,8 +400,6 @@ class ProviderChain:
             # the whole cap would otherwise disable the provider for every prompt of that size,
             # silently: let it be attempted, and a 429 at least leaves a trace.
             return False
-        if slot.quota is None:
-            return True
         return not (slot.quota.remaining == 0 or slot.quota.tokens_spent)
 
     def _settle(self, slot: _Slot, result: GenerationResult) -> GenerationResult:
@@ -566,9 +414,7 @@ class ProviderChain:
             # slot at next_reset() would block it for centuries.
             hint = result.retry_after_s
             with self._lock:
-                if slot.quota is None:
-                    slot.blocked_until = now + (hint or self.settings.llm_provider_cooldown_s)
-                elif hint:
+                if hint:
                     slot.blocked_until = now + min(hint, slot.quota.seconds_to_reset())
                 else:
                     slot.quota.exhaust()
@@ -591,7 +437,7 @@ class ProviderChain:
             with self._lock:
                 slot.level = 0
             tokens = result.usage.prompt_tokens + result.usage.completion_tokens
-            if tokens and slot.provider.daily_tokens and slot.quota is not None:
+            if tokens and slot.provider.daily_tokens:
                 # Only a provider with a token budget reads this back (Groq's TPD)
                 slot.quota.record_tokens(tokens)
         if result.error in _FAILURES:
@@ -604,7 +450,7 @@ class ProviderChain:
                 retry_after_s=result.retry_after_s,
                 cooldown_s=max(0.0, slot.blocked_until - now),
             )
-        return replace(result, provider=slot.provider.name, model=slot.provider.model)
+        return replace(result, provider=slot.provider.name)
 
     async def generate(self, system: str, user: str) -> GenerationResult:
         slot = self._pick(_estimate_tokens(system, user, self.settings.llm_max_output_tokens))

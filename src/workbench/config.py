@@ -95,20 +95,6 @@ class Settings(BaseSettings):
     # Order the answer call tries providers in; every credential of a provider is tried before
     # the next provider, so a question still makes at most one answer call
     llm_providers: str = "gemini,groq,cloudflare,openrouter"
-    # Single-setting AI gateway override: "<provider>/<model>", e.g. "gemini/gemini-3.5-flash-lite",
-    # "groq/openai/gpt-oss-120b", "ollama/qwen3:8b". Overrides the chain for every call when set.
-    llm_model: str = ""
-    # Local Ollama OpenAI-compatible server; no API key and no quota file.
-    ollama_base_url: str = "http://localhost:11434/v1"
-    ollama_model: str = ""
-    ollama_timeout_s: int = Field(default=120, gt=0)
-    # Generic OpenAI-compatible provider (e.g. LLM_MODEL=openai/<model> with OPENAI_BASE_URL).
-    openai_api_key: str | None = None
-    openai_api_keys: str = ""
-    openai_base_url: str = "https://api.openai.com/v1"
-    openai_model: str = ""
-    # Deterministic generation by default (PRD FR-8); set blank to omit the parameter.
-    llm_temperature: float | None = Field(default=0.0, ge=0.0, le=2.0)
     # Which credential of one provider serves the next request: least-used spreads the
     # per-minute caps (two keys = twice the throughput), round-robin sticks for 3 calls,
     # fill-first drains a key's day before touching the next
@@ -153,9 +139,9 @@ class Settings(BaseSettings):
     chat_rate_limit_window_s: int = Field(default=60, gt=0)
     log_level: str = "INFO"
 
-    @field_validator("gate_threshold", "llm_temperature", mode="before")
+    @field_validator("gate_threshold", mode="before")
     @classmethod
-    def blank_optional_float_is_none(cls, value: object) -> object:
+    def blank_gate_threshold_is_none(cls, value: object) -> object:
         return None if value == "" else value
 
     @field_validator("llm_key_strategy")

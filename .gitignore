@@ -24,13 +24,9 @@ eval/results/matrix/
 # E2E eval caches (answers may quote members-only documents)
 eval/e2e/judge_cache.jsonl
 eval/e2e/recordings/
-eval/legal/judge_cache.jsonl
-eval/legal/recordings/
-out/
 
 # Benchmark results and the issue log stay local; only the READMEs are tracked
 eval/results/**
 !eval/results/**/
 !eval/results/README.md
 !eval/results/e2e/README.md
-!eval/results/legal/README.md
