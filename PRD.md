@@ -6,6 +6,7 @@
 | Kickoff | Thu 10 Dec 2026, 20:00 |
 | Coding stops | Sat 12 Dec 2026, 12:00. Then the task file arrives and we have **45 min** to send back `answers.json` |
 | Team | 4 people, onsite |
+| Repositories | Back-end, run command, corpus scripts and API: this repo. Web UI: [Mcoulyin-Org/qanun-frontend](https://github.com/Mcoulyin-Org/qanun-frontend) (2026-12-11, whole team). Its stack, build and dependencies live there |
 | Starting point | Our existing multilingual RAG back-end, imported into this repo as the `workbench` package (`src/workbench/`). Module paths below are relative to `src/workbench/` |
 | Product name | **Not chosen yet.** The repo and team are named Mcoulyin, which is a placeholder, not the product. The internal package stays `workbench` forever. The display name lives in one setting (`APP_NAME`, see §5) |
 | Rule of thumb | **Correctness and verifiability over feature count.** The brief says it too: "a workflow that is right beats three that are not." |
@@ -138,7 +139,7 @@ choose" (gateway).
 | `eval/metrics.py`, `eval/e2e/*` | **Extend** | Reuse `fold`, `is_hit`, `hit_at`, `mrr_at`, recording generator, report. Labels move from "doc topic + evidence" to "text_key + article + evidence" (§6). |
 | `eval/questions.jsonl`, `eval/corpus.json`, `eval/e2e/cases*.jsonl` | **Replace** | Data from the previous use case, irrelevant here. |
 | `scripts/*`, `Makefile`, Docker | **Extend** | New `scripts/jo_scrape.py`, `jo_build.py`, `jo_index.py`. Add a `run` entry point. |
-| — | **New** | `agent/` (check, draft, Q&A loop, verifier), `runner/` (run command), `ui/`, `LICENSE`. |
+| — | **New** | `agent/` (check, draft, Q&A loop, verifier), `runner/` (run command), `LICENSE`. The web UI is new too, in the front-end repo (FR-9). |
 
 ---
 
@@ -295,11 +296,12 @@ Input: `{brief, instruction}`.
 
 ### FR-9 UI and proof (P0)
 
-- A single web app served by FastAPI. Three tabs: **Ask**, **Check a document** (upload), **Draft from a brief**. FR/AR toggle with full RTL.
+- A web app in the front-end repo (https://github.com/Mcoulyin-Org/qanun-frontend), talking to this repo's FastAPI API (`src/workbench/api/`). Three tabs: **Ask**, **Check a document** (upload), **Draft from a brief**. FR/AR toggle with full RTL.
 - Every citation chip `(texte, art.)` → side panel: the passage text (highlighted), its metadata, the FR↔AR twin article, and **"Open the gazette page"**: our local copy in an embedded PDF viewer at `page_start`, plus the `joradp.dz` URL with `#page=N`.
 - Agent tabs stream the **trace** as a step list (plan, searches, findings, verification), so the jury sees it "act, not only reply".
 - `/passages/{id}` is a permalink, which answers "the jury may ask the team to open any passages ID".
-- The UI calls the same agent functions as the run command. No separate logic.
+- The UI calls the same agent functions as the run command, through the API: its task endpoints call `agent.solve` (steps streamed with `on_step`) and the API serves the passages and the gazette PDFs. No legal logic in the front-end.
+- The API allows the front-end's origin (CORS, one setting) so both run side by side on the demo laptop.
 
 **Acceptance:**
 - [ ] From any answer, a claim's gazette page is reachable in **1 click** (chip → panel with the PDF already at the page).
@@ -436,7 +438,7 @@ flowchart LR
         QA & CK & DR --> V["verifier<br/>claim ↔ passage support"]
         V --> F["render<br/>citations from metadata"]
         F --> OUT["answers.json + trace"]
-        F --> UI["Web UI<br/>chip → passage → PDF page"]
+        F --> UI["Web UI (front-end repo)<br/>via the API<br/>chip → passage → PDF page"]
     end
     M -. "PDF at page_start" .-> UI
 ```
@@ -513,7 +515,7 @@ Mirror the `samples.json` question styles as soon as we get it at kickoff.
 | **P1 Corpus** (`nisbenz`) | Scraper, extraction + AR cleanup, legal chunker, metadata, FR↔AR links, indexing, collection report | Passage schema (with everyone) + 20 issues of passages by Thu 23:30 | `scripts/jo_*.py`, `ingest/legal_chunk.py`, `legal/models.py`, `text/normalize.py` |
 | **P2 Agent** (`rmz-24`) | Q&A loop, prompts, citation rendering, refusal, verifier, check + draft agents, traces | Q&A on the 20-issue fixture by Fri 04:00 | `agent/`, `llm/prompts.py`, `answer.py` |
 | **P3 Run / eval / gateway** (`abdelrzz9`) | Runner + validator + watchdog, eval set tooling and scoring, AI gateway + Ollama, rate-limit config, run rehearsals | Always-valid `./run` (all refused) by Thu 23:00 | `runner/`, `eval/legal/`, `llm/providers.py`, `run` |
-| **P4 UI / docs / pitch** (`AnisCHD`) | Web UI (Ask, Check, Draft, passage panel, PDF viewer, RTL), fictional test documents + briefs, README, approach note, costs, demo, pitch | UI shell on mock answers by Fri 06:00 | `ui/`, `api/`, `README.md`, `LICENSE`, `eval/legal/files/` |
+| **P4 UI / docs / pitch** (`AnisCHD`) | Web UI (Ask, Check, Draft, passage panel, PDF viewer, RTL), fictional test documents + briefs, README, approach note, costs, demo, pitch | UI shell on mock answers by Fri 06:00 | The front-end repo, `api/`, `README.md`, `LICENSE`, `eval/legal/files/` |
 
 Everyone writes test questions (≥ 30 each, 15 FR + 15 AR). P4 writes the planted-defect documents.
 
