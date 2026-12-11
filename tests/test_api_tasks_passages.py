@@ -183,9 +183,19 @@ def test_the_gazette_pdf_is_served_inline_and_nothing_else(client, tmp_path) -> 
     assert response.status_code == 200 and response.content == b"%PDF-1.4 fictional"
     assert response.headers["content-type"] == "application/pdf"
     assert response.headers["content-disposition"].startswith("inline")
-    assert client.get("/api/v1/gazette/F2025091.pdf").status_code == 404
     assert client.get("/api/v1/gazette/..%2Fsecret.pdf").status_code == 404
     assert client.get("/api/v1/gazette/secret.pdf").status_code == 404
+
+
+def test_a_gazette_issue_we_do_not_hold_redirects_to_joradp(client) -> None:
+    for name, official in [
+        ("F2025091.pdf", "https://www.joradp.dz/FTP/JO-FRANCAIS/2025/F2025091.pdf"),
+        ("A2020001.pdf", "https://www.joradp.dz/FTP/JO-ARABE/2020/A2020001.pdf"),
+    ]:
+        response = client.get(f"/api/v1/gazette/{name}", follow_redirects=False)
+        assert response.status_code == 307
+        # No fragment: the browser carries the passage's #page=N over to the official PDF.
+        assert response.headers["location"] == official
 
 
 def test_cors_lets_the_front_end_origin_in_and_no_other(tmp_path) -> None:
