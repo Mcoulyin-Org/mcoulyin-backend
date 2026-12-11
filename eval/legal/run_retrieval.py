@@ -94,7 +94,7 @@ def evaluate_retrieval(
         if only_split != "all" and label.split != only_split:
             continue
         hits = ranker(label.question, depth)
-        ranked_keys = [m.match_key(p.text_key, p.article) for p in hits]
+        ranked_keys = m.dedup_ranked(m.match_key(p.text_key, p.article) for p in hits)
         relevant = {m.match_key(g.text_key, g.article) for g in label.gold_articles}
         grades = {m.match_key(g.text_key, g.article): g.grade for g in label.gold_articles}
         rows.append(
@@ -157,10 +157,12 @@ async def evaluate_passage_retriever(
         reranked_hits = await retriever.rerank(label.question, fused_hits, top_n=depth)
         ms_rerank = round((time.perf_counter() - t1) * 1000, 1)
 
-        fused_keys = [
-            m.match_key(h.passage.text_key, h.passage.article) for h in fused_hits[:depth]
-        ]
-        reranked_keys = [m.match_key(h.passage.text_key, h.passage.article) for h in reranked_hits]
+        fused_keys = m.dedup_ranked(
+            m.match_key(h.passage.text_key, h.passage.article) for h in fused_hits
+        )[:depth]
+        reranked_keys = m.dedup_ranked(
+            m.match_key(h.passage.text_key, h.passage.article) for h in reranked_hits
+        )
         relevant = {m.match_key(g.text_key, g.article) for g in label.gold_articles}
         grades = {m.match_key(g.text_key, g.article): g.grade for g in label.gold_articles}
         rows.append(

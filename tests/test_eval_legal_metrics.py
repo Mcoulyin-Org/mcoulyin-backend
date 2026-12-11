@@ -60,6 +60,29 @@ def test_retrieval_metrics_single_and_multi_article():
     assert m.ndcg_at_k(ranked, grades, 5) == pytest.approx(0.6064, abs=1e-4)
 
 
+def test_retrieval_metrics_collapse_fr_ar_twins_and_stay_bounded():
+    # Both FR and AR twins (plus a split part) of the same article appear in top ranks.
+    ranked_with_twins = [
+        ("dex-23-50", "4"),
+        ("dex-23-50", "4"),
+        ("loi-25-9001", "1"),
+        ("loi-25-9001", "1"),
+        ("dex-25-9002", "3"),
+    ]
+    relevant = {("dex-23-50", "4")}
+    grades = {("dex-23-50", "4"): 2}
+
+    assert m.dedup_ranked(ranked_with_twins) == [
+        ("dex-23-50", "4"),
+        ("loi-25-9001", "1"),
+        ("dex-25-9002", "3"),
+    ]
+    assert m.ap_at_k(ranked_with_twins, relevant, 10) == 1.0
+    assert m.ndcg_at_k(ranked_with_twins, grades, 10) == 1.0
+    assert m.precision_at_k(ranked_with_twins, relevant, 2) == 0.5
+    assert m.mrr_at_k(ranked_with_twins, {("dex-25-9002", "3")}, 10) == pytest.approx(1 / 3)
+
+
 def test_alce_citation_metrics_penalize_padding_and_uncited_claims():
     padded = [
         m.ClaimAttribution(
