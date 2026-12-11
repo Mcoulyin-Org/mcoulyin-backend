@@ -1,9 +1,12 @@
 """Run one task for the web UI through ``agent.solve``, the same entry point as ``./run``.
 
 - ``POST /api/v1/tasks``: JSON ``{"question": …}`` or ``{"brief": …}``, with an optional
-  ``instruction``.
-- ``POST /api/v1/tasks/document``: multipart, ``file`` plus an optional ``instruction``. The file
-  is kept in a temporary folder only while its task runs.
+  ``instruction`` and ``history`` (the chat so far: ``[{"role", "content"}]``, oldest first).
+- ``POST /api/v1/tasks/document``: multipart, ``file`` plus an optional ``instruction`` and
+  ``history`` (the same list, as a JSON string). The file is kept in a temporary folder only
+  while its task runs.
+
+Only the last 12 history messages are kept, each clipped to 4 000 characters.
 
 Both answer with Server-Sent Events: one ``step`` event per ``TraceStep`` as the agent adds it
 (``agent/TRACES.md``), then ``done`` with ``{"record": AnswerRecord, "trace": Trace}``.
@@ -17,16 +20,24 @@ import json
 import re
 import shutil
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from fastapi.sse import format_sse_event
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 
 from workbench.agent import solve
 from workbench.deps import require_api_key
@@ -40,6 +51,36 @@ _UNSAFE_NAME = re.compile(r"[^\w.\- ]+")
 _CHUNK = 1 << 20
 
 
+_HISTORY_MESSAGES = 12
+_HISTORY_CHARS = 4_000
+
+
+class HistoryMessage(BaseModel):
+    """One prior turn message passed by the UI for follow-up context.
+
+    A long message (a whole draft) is clipped rather than refused: context is a hint, and a
+    follow-up must not fail because an earlier answer was long.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+    @field_validator("content")
+    @classmethod
+    def _clip(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("empty message")
+        return value[:_HISTORY_CHARS]
+
+
+def _recent(history: list[HistoryMessage]) -> list[HistoryMessage]:
+    """Only the latest messages: older turns are dropped, never a reason to refuse the task."""
+    return history[-_HISTORY_MESSAGES:]
+
+
 class TaskRequest(BaseModel):
     """A question or a brief, as in the task file (a document goes through ``/document``)."""
 
@@ -48,6 +89,25 @@ class TaskRequest(BaseModel):
     question: str | None = Field(default=None, max_length=4_000)
     brief: str | None = Field(default=None, max_length=20_000)
     instruction: str | None = Field(default=None, max_length=4_000)
+    history: Annotated[list[HistoryMessage], AfterValidator(_recent)] = Field(
+        default_factory=list, max_length=100
+    )
+
+
+_HISTORY_LIST = TypeAdapter(list[HistoryMessage])
+
+
+def _form_history(raw: str | None) -> tuple[HistoryMessage, ...]:
+    """The multipart ``history`` field: the same JSON list ``/tasks`` takes."""
+    if not raw:
+        return ()
+    try:
+        return tuple(_recent(_HISTORY_LIST.validate_json(raw)))
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="history must be a JSON list of {role, content} messages.",
+        ) from exc
 
 
 def _check_rate(request: Request) -> None:
@@ -75,7 +135,10 @@ def _sse(event: str, data: object) -> bytes:
 
 
 async def _events(
-    task: Task, base_dir: Path | None, upload_dir: Path | None
+    task: Task,
+    base_dir: Path | None,
+    upload_dir: Path | None,
+    history: Sequence[HistoryMessage] = (),
 ) -> AsyncIterator[bytes]:
     """Steps as the agent adds them, then the result; the agent stops if the client leaves."""
     queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
@@ -85,7 +148,10 @@ async def _events(
 
     async def run() -> None:
         try:
-            record, trace = await solve(task, base_dir=base_dir, on_step=on_step)
+            kwargs: dict[str, Any] = {"base_dir": base_dir, "on_step": on_step}
+            if history:
+                kwargs["history"] = history
+            record, trace = await solve(task, **kwargs)
             result = {
                 "record": record.model_dump(mode="json"),
                 "trace": trace.model_dump(mode="json"),
@@ -112,11 +178,16 @@ async def _events(
 
 
 def _stream(
-    task: Task, base_dir: Path | None = None, upload_dir: Path | None = None
+    task: Task,
+    base_dir: Path | None = None,
+    upload_dir: Path | None = None,
+    history: Sequence[HistoryMessage] = (),
 ) -> StreamingResponse:
     log.info("api.task", task_id=task.id, kind=task.kind)
     return StreamingResponse(
-        _events(task, base_dir, upload_dir), media_type="text/event-stream", headers=_SSE_HEADERS
+        _events(task, base_dir, upload_dir, history),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
     )
 
 
@@ -128,7 +199,8 @@ async def run_task(
 ) -> StreamingResponse:
     _check_rate(request)
     return _stream(
-        _task(question=payload.question, brief=payload.brief, instruction=payload.instruction)
+        _task(question=payload.question, brief=payload.brief, instruction=payload.instruction),
+        history=tuple(payload.history),
     )
 
 
@@ -137,9 +209,11 @@ async def check_document(
     request: Request,
     file: Annotated[UploadFile, File()],
     instruction: Annotated[str | None, Form(max_length=4_000)] = None,
+    history: Annotated[str | None, Form(max_length=200_000)] = None,
     _: Annotated[None, Depends(require_api_key)] = None,
 ) -> StreamingResponse:
     _check_rate(request)
+    messages = _form_history(history)
     name = _UNSAFE_NAME.sub("_", Path(file.filename or "").name).strip(" .") or "document"
     limit = request.app.state.workbench_state.settings.task_upload_max_mb * _CHUNK
     upload_dir = Path(tempfile.mkdtemp(prefix="task-"))
@@ -162,4 +236,4 @@ async def check_document(
     except BaseException:
         shutil.rmtree(upload_dir, ignore_errors=True)
         raise
-    return _stream(task, base_dir=upload_dir, upload_dir=upload_dir)
+    return _stream(task, base_dir=upload_dir, upload_dir=upload_dir, history=messages)

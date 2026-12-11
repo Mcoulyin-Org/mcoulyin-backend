@@ -73,7 +73,10 @@ def test_outline_and_topics():
     assert outline(template, "fr").splitlines()[0] == "1. Parties"
     assert outline(template, "ar").splitlines()[0] == "1. الأطراف"
     topics = search_topics(template, "ar")
-    assert len(topics) == 2 and topics[0] in template.topics["ar"]
+    assert len(topics) == template.topic_limit == 6 and set(topics) <= set(template.topics["ar"])
+    assert search_topics(template, "fr", limit=2) == list(template.topics["fr"][:2])
+    startup = by_key("startup_investment")
+    assert search_topics(startup, "fr") == list(startup.topics["fr"])  # others keep 2
     assert search_topics(GENERIC, "fr") == []
 
 

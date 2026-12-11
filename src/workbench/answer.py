@@ -458,13 +458,17 @@ def cite(
 
     ``(Loi n° 23-12, art. 5 ; Décret exécutif n° 19-379, art. 3)``; one entry per (text,
     article), in order. A passage with no article (preamble, annex) names its text only and
-    gives no citation. Empty ``passages`` gives ``("", [])``.
+    gives no citation, and not even that when the reference cites an article of the same text
+    ("(… 26-133، المادة 2 ؛ … 26-133)"). Empty ``passages`` gives ``("", [])``.
     """
     refs: list[str] = []
     citations: dict[tuple[str, str], Citation] = {}
+    with_article = {citation_text(p, language, twins) for p in passages if p.article is not None}
     for passage in passages:
         text = citation_text(passage, language, twins)
         if passage.article is None:
+            if text in with_article:
+                continue
             ref = text
         else:
             ref = f"{text}{'، ' if language == 'ar' else ', '}"

@@ -173,7 +173,7 @@ async def _build_retriever(
     passages_path: Path | None,
     qdrant_url: str | None,
     qdrant_path: Path | None = None,
-    qdrant_timeout_s: float = 5.0,
+    qdrant_timeout_s: float = 20.0,
 ) -> PassageRetriever | None:
     from qdrant_client import AsyncQdrantClient
 

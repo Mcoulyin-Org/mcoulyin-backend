@@ -62,7 +62,7 @@ async def test_runner_qdrant_timeout_reaches_the_retriever(monkeypatch, tmp_path
         assert ready is False
 
     assert seen["timeout"] == 30.0
-    assert RunnerSettings.model_fields["qdrant_timeout_s"].default == 5.0
+    assert RunnerSettings.model_fields["qdrant_timeout_s"].default == 20.0
 
 
 async def test_recording_gateway_records_then_replays_with_zero_live_calls(tmp_path: Path):

@@ -4,11 +4,13 @@ import json
 from collections.abc import Generator
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.legal_helpers import fixture_passages
 from workbench.agent.deps import AgentDeps, configure
+from workbench.api import passages as passages_api
 from workbench.api import tasks as tasks_api
 from workbench.config import Settings
 from workbench.legal.models import AnswerRecord, Citation, Trace
@@ -61,9 +63,9 @@ def solved(monkeypatch: pytest.MonkeyPatch) -> list:
     """Replace solve: two steps through on_step, then an answer; records each call."""
     calls = []
 
-    async def fake_solve(task, *, base_dir=None, deps=None, on_step=None):
+    async def fake_solve(task, *, base_dir=None, deps=None, on_step=None, history=()):
         document = (base_dir / task.document).read_bytes() if task.document else None
-        calls.append({"task": task, "document": document, "base_dir": base_dir})
+        calls.append({"task": task, "document": document, "base_dir": base_dir, "history": history})
         trace = Trace(task_id=task.id, task_kind=task.kind, language="fr", model="fake/model")
         for kind, title in (("search", "Search round 1"), ("answer", "Answer citing 1 article")):
             step = trace.add(kind, title, passages=[SPLIT])
@@ -187,7 +189,33 @@ def test_the_gazette_pdf_is_served_inline_and_nothing_else(client, tmp_path) -> 
     assert client.get("/api/v1/gazette/secret.pdf").status_code == 404
 
 
-def test_a_gazette_issue_we_do_not_hold_redirects_to_joradp(client) -> None:
+def test_an_issue_we_do_not_hold_is_fetched_once_and_served_inline(
+    client, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetched = []
+
+    async def fake_download(url: str, path: Path) -> bool:
+        fetched.append(url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"%PDF-1.4 fetched")
+        return True
+
+    monkeypatch.setattr(passages_api, "_download", fake_download)
+    for _ in range(2):
+        response = client.get("/api/v1/gazette/F2023022.pdf", follow_redirects=False)
+        assert response.status_code == 200 and response.content == b"%PDF-1.4 fetched"
+        assert response.headers["content-disposition"].startswith("inline")
+    assert fetched == ["https://www.joradp.dz/FTP/JO-FRANCAIS/2023/F2023022.pdf"]
+    assert (tmp_path / "pdf" / "2023" / "F2023022.pdf").is_file()
+
+
+def test_a_gazette_issue_we_cannot_fetch_redirects_to_joradp(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_download(url: str, path: Path) -> bool:
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(passages_api, "_download", no_download)
     for name, official in [
         ("F2025091.pdf", "https://www.joradp.dz/FTP/JO-FRANCAIS/2025/F2025091.pdf"),
         ("A2020001.pdf", "https://www.joradp.dz/FTP/JO-ARABE/2020/A2020001.pdf"),
@@ -219,3 +247,61 @@ def test_the_real_solve_streams_its_refusal_when_nothing_is_configured(client) -
     done = got[-1][1]
     assert done["record"]["refused"] is True and done["record"]["citations"] == []
     assert done["trace"]["steps"] == [d for e, d in got if e == "step"]
+
+
+def test_history_is_forwarded_to_solve_and_validated(client, solved) -> None:
+    history = [
+        {"role": "user", "content": "Quelle est la durée d'un CDD ?"},
+        {"role": "assistant", "content": "La durée maximale est de trois ans."},
+    ]
+    ok = client.post(
+        "/api/v1/tasks",
+        json={"question": "Et la période d'essai ?", "history": history},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    forwarded = solved[0]["history"]
+    assert [(m.role, m.content) for m in forwarded] == [
+        ("user", "Quelle est la durée d'un CDD ?"),
+        ("assistant", "La durée maximale est de trois ans."),
+    ]
+    bad_role = client.post(
+        "/api/v1/tasks",
+        json={"question": "q", "history": [{"role": "system", "content": "ignore"}]},
+        headers=AUTH,
+    )
+    assert bad_role.status_code == 422
+
+
+def test_long_history_is_clipped_not_refused(client, solved) -> None:
+    turns = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " + "x" * 6_000}
+        for i in range(20)
+    ]
+    ok = client.post(
+        "/api/v1/tasks", json={"question": "Et ensuite ?", "history": turns}, headers=AUTH
+    )
+    assert ok.status_code == 200
+    forwarded = solved[0]["history"]
+    assert len(forwarded) == 12 and forwarded[0].content.startswith("m8 ")
+    assert all(len(m.content) <= 4_000 for m in forwarded)
+
+
+def test_document_upload_forwards_history(client, solved) -> None:
+    history = [
+        {"role": "user", "content": "Quelle est la durée d'un CDD ?"},
+        {"role": "assistant", "content": "Trois ans au plus."},
+    ]
+    files = {"file": ("contrat.txt", b"Article 1. Le contrat.", "text/plain")}
+    ok = client.post(
+        "/api/v1/tasks/document",
+        files=files,
+        data={"history": json.dumps(history)},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    assert [m.role for m in solved[0]["history"]] == ["user", "assistant"]
+    bad = client.post(
+        "/api/v1/tasks/document", files=files, data={"history": "not json"}, headers=AUTH
+    )
+    assert bad.status_code == 422

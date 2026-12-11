@@ -12,6 +12,8 @@ picks ``[S#]`` labels: ``render_legal`` writes the citations.
 
 import re
 import time
+from collections.abc import Sequence
+from typing import Protocol
 
 import structlog
 
@@ -158,15 +160,24 @@ def _arms(rewrite: QueryRewrite | None, question: str) -> list[tuple[str, Langua
     return arms
 
 
+class _HistoryMessage(Protocol):
+    role: str
+    content: str
+
+
 async def _rewrite(
-    deps: AgentDeps, question: str, trace: Trace, budget: Budget
+    deps: AgentDeps,
+    question: str,
+    trace: Trace,
+    budget: Budget,
+    previous: str | None = None,
 ) -> QueryRewrite | None:
     if deps.rewriter is None:
         return None
     started = time.perf_counter()
     before = budget.used
     generator = deps.rewrite_generator or deps.generator
-    outcome = await deps.rewriter.rewrite(_Counted(generator, budget), question, None)
+    outcome = await deps.rewriter.rewrite(_Counted(generator, budget), question, previous)
     trace.add(
         "plan",
         "Rewrite the question for search" + ("" if outcome.rewrite else " (failed: as asked)"),
@@ -401,7 +412,13 @@ def refusal_reason(text: str, language: Language) -> str | None:
     return reason
 
 
-async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
+async def answer_question(
+    task: Task,
+    trace: Trace,
+    deps: AgentDeps,
+    *,
+    history: Sequence[_HistoryMessage] = (),
+) -> AnswerRecord:
     """Answer one question task within the round and call budgets."""
     question = " ".join(t for t in (task.question, task.instruction) if t)
     language = trace.language
@@ -411,10 +428,16 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
         trace.outcome = "refused"
         return AnswerRecord.refusal(task.id, EMPTY_REASON[language])
     budget = Budget(trace, MAX_LLM_CALLS)
-    rewrite = await _rewrite(deps, question, trace, budget)
+    previous = next(
+        (m.content.strip() for m in reversed(history) if m.role == "user" and m.content.strip()),
+        None,
+    )
+    rewrite = await _rewrite(deps, question, trace, budget, previous=previous)
     arms = _arms(rewrite, question)
     keys = named_texts(" ".join([question, *(t for t, _ in arms)]))
     articles = named_articles(question)
+    if not articles and history and rewrite is not None:
+        articles = named_articles(rewrite.query)
     scopes: list[PassageFilter | None] = (
         [PassageFilter(text_keys=keys, amending=True)] if keys else []
     )
@@ -428,7 +451,7 @@ async def answer_question(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRe
         if budget.left <= 0:
             break
         twins = await deps.retriever.twins(passages)
-        system, user = build_qa_prompt(question, language, passages)
+        system, user = build_qa_prompt(question, language, passages, history=history)
         started = time.perf_counter()
         result = await budget.call(deps.generator, system, user)
         if not result.ok:
