@@ -9,7 +9,7 @@ requirement. Every step goes to the trace.
 """
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import structlog
@@ -92,6 +92,7 @@ class Requirement:
     id: int
     text: str
     labels: tuple[int, ...]  # [S#] of the passages that state it
+    kind: str = "content"  # "duty": a party's act outside the document, never a missing clause
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDep
     findings = await check_requirements(
         deps, budget, instruction, doc_type, language, requirements, clauses, trace
     )
-    findings = _merge_repeats(await _verify(deps, budget, findings, passages, trace))
+    findings = _merge_repeats(await _verify(deps, budget, findings, passages, trace), passages)
 
     flagged = [f for f in findings if f.status != "satisfied"]
     satisfied = [f for f in findings if f.status == "satisfied"]
@@ -379,7 +380,10 @@ async def list_requirements(
             continue
         labels = _labels(item.get("sources"), len(passages))
         if labels and item["text"].strip():  # no passage, no requirement
-            requirements.append(Requirement(len(requirements) + 1, item["text"].strip(), labels))
+            kind = "duty" if str(item.get("kind") or "").strip().lower() == "duty" else "content"
+            requirements.append(
+                Requirement(len(requirements) + 1, item["text"].strip(), labels, kind)
+            )
     requirements = requirements[:MAX_REQUIREMENTS]
     trace.add(
         "plan",
@@ -389,6 +393,7 @@ async def list_requirements(
                 {
                     "id": r.id,
                     "text": r.text,
+                    "kind": r.kind,
                     "passages": [passages[n - 1].passage_id for n in r.labels],
                 }
                 for r in requirements
@@ -436,12 +441,16 @@ async def check_requirements(
         data = json_object(result.text) if result.ok else None
         by_id = {r.id: r for r in batch}
         found: list[Finding] = []
+        duties: list[int] = []  # a party's duty judged "missing": not a clause the document lacks
         for item in (data or {}).get("findings") or []:
             if not isinstance(item, dict):
                 continue
             requirement = by_id.pop(_int(item.get("id")), None)
             status = str(item.get("status") or "").strip().lower()
             if requirement is None or status not in _STATUSES:
+                continue
+            if status == "missing" and requirement.kind == "duty":
+                duties.append(requirement.id)
                 continue
             found.append(_finding(requirement, status, item, by_clause, clauses))
         findings += found
@@ -462,6 +471,7 @@ async def check_requirements(
                     for f in found
                 ],
                 "not_judged": sorted(by_id),
+                "duties_not_missing": duties,
                 "error": None if data else (result.error or "invalid_reply"),
             },
             llm_calls=result.usage.llm_calls,
@@ -504,19 +514,33 @@ def _finding(
     return Finding(requirement, status, clause, quote, issue, fix)
 
 
-def _merge_repeats(findings: list[Finding]) -> list[Finding]:
-    """One finding per clause and article: a rule the checklist split in two (a tax number, then
-    the tax returns, both from one article) flags the same clause twice with one citation."""
-    seen: set[tuple[str, Status, tuple[int, ...]]] = set()
+def _merge_repeats(findings: list[Finding], passages: list[Passage]) -> list[Finding]:
+    """One finding per clause and text: a rule the checklist split in two (a tax number, then
+    the tax returns) flags the same words of one clause twice, under one or two articles of the
+    same text. The first finding is kept and cites the articles of both."""
     kept: list[Finding] = []
     for finding in findings:
-        if finding.clause is not None and finding.status != "satisfied":
-            key = (finding.clause.id, finding.status, finding.requirement.labels)
-            if key in seen:
-                continue
-            seen.add(key)
-        kept.append(finding)
+        twin = next((k for k in kept if _repeats(k, finding, passages)), None)
+        if twin is None:
+            kept.append(finding)
+            continue
+        labels = tuple(dict.fromkeys(twin.requirement.labels + finding.requirement.labels))
+        merged = replace(twin, requirement=replace(twin.requirement, labels=labels))
+        kept[kept.index(twin)] = merged
     return kept
+
+
+def _repeats(first: Finding, other: Finding, passages: list[Passage]) -> bool:
+    if first.status != other.status or first.status == "satisfied":
+        return False
+    if first.clause is None or other.clause is None or first.clause.id != other.clause.id:
+        return False
+    if first.requirement.labels == other.requirement.labels:
+        return True
+    a, b = " ".join(first.quote.split()), " ".join(other.quote.split())
+    same_words = bool(a and b) and (a in b or b in a)
+    texts = {passages[n - 1].text_key for n in first.requirement.labels}
+    return same_words and any(passages[n - 1].text_key in texts for n in other.requirement.labels)
 
 
 async def _verify(

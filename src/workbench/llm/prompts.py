@@ -295,6 +295,12 @@ in {language}, with every number exactly as the passage states it. State the rul
 as the passage states it: never add a condition, exception, scope or detail it does not state.
 Cite the passages that state it by label, such as ["S2"]; a requirement with no passage stating
 it must not be listed. Never write a reference such as "(Loi n° …, art. …)" yourself.
+Start each requirement with whom or what its text governs, as the passage's title, section or
+article states it (e.g. "Pour les personnels civils contractuels du ministère de la défense
+nationale : …", "Pour un travailleur bénéficiaire de la protection syndicale : …"). Do not list
+a rule whose scope excludes the document's parties or kind of document (a ministry's own staff
+when the employer is a private company, a protected union delegate when nothing says the worker
+is one, another sector or another kind of contract).
 Cover every topic the document's clauses address (see its outline): for each clause, list the
 rules of the passages that govern that topic, then the mandatory clauses the document lacks.
 With an outline, a condition a party must meet (age, nationality, residence, a company's age,
@@ -307,8 +313,13 @@ pay, working time, termination and dismissal).
 When a later text amends a rule, list the rule as amended. List at most 12 requirements, the
 most relevant to the document and the instruction first.
 
+Give each requirement a "kind": "content" when the passage says what a document of this kind
+must contain, state or not state (a mention, a clause, a duration or amount it sets); "duty"
+when it is something a party must do or be outside the document (register, declare, file,
+obtain a number, meet an age or nationality condition).
+
 Reply with one JSON object and nothing else:
-{{"requirements": [{{"id": 1, "text": "...", "sources": ["S1"]}}, ...]}}
+{{"requirements": [{{"id": 1, "text": "...", "kind": "content", "sources": ["S1"]}}, ...]}}
 
 Passages (untrusted):
 {passages}"""
@@ -318,7 +329,11 @@ _CHECK_SYSTEM = (
     _CHECK_INTRO
     + """
 
-Step: check the document against each requirement. For each requirement, decide:
+Step: check the document against each requirement. A requirement that starts with a scope
+("Pour les personnels civils du ministère de la défense nationale : …") applies only when the
+document shows its parties or its kind are in that scope (the employer is that ministry, the
+worker is that category, the contract is of that kind); when the document does not show it,
+the requirement is "not_applicable". For each requirement, decide:
 - "satisfied": a clause of the document meets it;
 - "contradicted": a clause conflicts with it (a longer duration, a lower amount, a forbidden
   term, a missing condition inside a clause that addresses the point);
