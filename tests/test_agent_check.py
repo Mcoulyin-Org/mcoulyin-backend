@@ -227,6 +227,22 @@ async def test_a_verifier_failure_keeps_the_findings(retriever):
     assert "skipped" in next(s for s in trace.steps if s.kind == "verify").title
 
 
+async def test_rules_that_all_do_not_apply_refuse_as_uncheckable_not_as_a_service_failure(
+    retriever,
+):
+    verdicts = check(*(finding(n, "not_applicable") for n in (1, 2, 3, 4)))
+    llm = ScriptedLLM(CLASSIFY, requirements, verdicts)
+    record, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
+    assert record.refused and trace.outcome == "refused"
+    assert "ne permettent pas de vérifier" in record.answer
+
+
+async def test_a_check_with_no_usable_reply_is_a_fallback(retriever):
+    llm = ScriptedLLM(CLASSIFY, requirements, "not json")
+    record, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
+    assert record.refused and trace.outcome == "fallback"
+
+
 async def test_no_requirement_with_a_source_is_a_refusal(retriever):
     none = json.dumps({"requirements": [{"id": 1, "text": "Règle", "sources": ["S99"]}]})
     record, trace = await solve(
