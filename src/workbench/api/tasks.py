@@ -17,9 +17,9 @@ import json
 import re
 import shutil
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import structlog
@@ -40,6 +40,15 @@ _UNSAFE_NAME = re.compile(r"[^\w.\- ]+")
 _CHUNK = 1 << 20
 
 
+class HistoryMessage(BaseModel):
+    """One prior turn message passed by the UI for follow-up context."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4_000)
+
+
 class TaskRequest(BaseModel):
     """A question or a brief, as in the task file (a document goes through ``/document``)."""
 
@@ -48,6 +57,7 @@ class TaskRequest(BaseModel):
     question: str | None = Field(default=None, max_length=4_000)
     brief: str | None = Field(default=None, max_length=20_000)
     instruction: str | None = Field(default=None, max_length=4_000)
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=12)
 
 
 def _check_rate(request: Request) -> None:
@@ -75,7 +85,10 @@ def _sse(event: str, data: object) -> bytes:
 
 
 async def _events(
-    task: Task, base_dir: Path | None, upload_dir: Path | None
+    task: Task,
+    base_dir: Path | None,
+    upload_dir: Path | None,
+    history: Sequence[HistoryMessage] = (),
 ) -> AsyncIterator[bytes]:
     """Steps as the agent adds them, then the result; the agent stops if the client leaves."""
     queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
@@ -85,7 +98,10 @@ async def _events(
 
     async def run() -> None:
         try:
-            record, trace = await solve(task, base_dir=base_dir, on_step=on_step)
+            kwargs: dict[str, Any] = {"base_dir": base_dir, "on_step": on_step}
+            if history:
+                kwargs["history"] = history
+            record, trace = await solve(task, **kwargs)
             result = {
                 "record": record.model_dump(mode="json"),
                 "trace": trace.model_dump(mode="json"),
@@ -112,11 +128,16 @@ async def _events(
 
 
 def _stream(
-    task: Task, base_dir: Path | None = None, upload_dir: Path | None = None
+    task: Task,
+    base_dir: Path | None = None,
+    upload_dir: Path | None = None,
+    history: Sequence[HistoryMessage] = (),
 ) -> StreamingResponse:
     log.info("api.task", task_id=task.id, kind=task.kind)
     return StreamingResponse(
-        _events(task, base_dir, upload_dir), media_type="text/event-stream", headers=_SSE_HEADERS
+        _events(task, base_dir, upload_dir, history),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
     )
 
 
@@ -128,7 +149,8 @@ async def run_task(
 ) -> StreamingResponse:
     _check_rate(request)
     return _stream(
-        _task(question=payload.question, brief=payload.brief, instruction=payload.instruction)
+        _task(question=payload.question, brief=payload.brief, instruction=payload.instruction),
+        history=tuple(payload.history),
     )
 
 
