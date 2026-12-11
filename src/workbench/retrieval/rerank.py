@@ -14,7 +14,7 @@ from workbench.ingest.errors import RerankerConfigError, RerankError
 from workbench.retrieval.embed import _ORT_ERRORS, _check_file
 from workbench.retrieval.registry import RERANKERS, RerankerSpec
 from workbench.retrieval.settings import RetrievalSettings
-from workbench.text.normalize import drop_link_targets
+from workbench.text.normalize import ascii_digits, drop_link_targets
 
 
 def passage(title: str, heading_path: Sequence[str], text: str, *, header: bool = True) -> str:
@@ -96,6 +96,7 @@ class OnnxReranker:
         return self._fingerprint
 
     def _encode(self, query: str, text: str):
+        query, text = ascii_digits(query), ascii_digits(text)
         try:
             return self._tokenizers[0].encode(query, text)
         except Exception:  # tokenizers raises a bare Exception when the query alone is too long

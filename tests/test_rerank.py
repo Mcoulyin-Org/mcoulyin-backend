@@ -43,7 +43,7 @@ def test_header_off_is_the_text_alone():
     assert passage("Doc", ["Section"], "body", header=False) == "body"
 
 
-VOCAB = {"[UNK]": 0, "<s>": 1, "</s>": 2, "<pad>": 3, "q": 4, "w": 5, "x": 6}
+VOCAB = {"[UNK]": 0, "<s>": 1, "</s>": 2, "<pad>": 3, "q": 4, "w": 5, "x": 6, "2024": 7}
 ONNX = b"fake onnx bytes"
 
 
@@ -134,6 +134,16 @@ def test_same_pair_same_score(model):
     spec, directory = model
     reranker = OnnxReranker(spec, directory, session=FakeSession())
     assert reranker.score("q", ["w w"]) == reranker.score("q", ["x", "w w"])[1:]
+
+
+def test_arabic_indic_digits_read_as_ascii(model):
+    spec, directory = model
+    session = FakeSession()
+    reranker = OnnxReranker(spec, directory, session=session)
+    reranker.score("q ٢٠٢٤", ["w 2٠٢4"])
+    reranker.score("q 2024", ["w 2024"])
+    first, second = (f["input_ids"].tolist() for f in session.feeds)
+    assert first == second and VOCAB["2024"] in first[0]
 
 
 def test_runtime_failure_becomes_rerank_error(model):

@@ -185,6 +185,16 @@ _ARABIC_FOLD = str.maketrans({"ٱ": "ا", "ى": "ي", "ة": "ه"})
 _DIGIT_FOLD = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 
+def ascii_digits(text: str) -> str:
+    """Arabic-Indic and Persian digits to ASCII, nothing else (model inputs; never stored text).
+
+    Arabic gazette text mixes both scripts, often inside one number (``2٠١٩``), while questions
+    are typed with ASCII digits, so a cross-encoder would otherwise read ``2024`` and ``٢٠٢٤``
+    as different tokens.
+    """
+    return text.translate(_DIGIT_FOLD)
+
+
 def fold_for_search(text: str) -> str:
     """Aggressive, lossy folding for sparse (BM25) matching. Never use for stored text.
 

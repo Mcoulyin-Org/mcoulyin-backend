@@ -158,8 +158,11 @@ Priority: **P0** = without it we score ~0 on a rubric line. **P1** = needed for 
 - Keep only issues **dated ≤ 2026-11-30**, using the date parsed from page 1, not the file number.
 - Polite: ≤ 4 concurrent requests, retries with backoff, resumable, sha256 per file.
 - Writes `data/manifest.jsonl`: `{edition, year, issue, url, sha256, bytes, pages, issue_date, downloaded_at, status}`.
-- `scripts/jo_report.py` → `data/collection_report.md`: issues per year per edition, FR/AR parity
-  gaps, failed downloads, pages without a text layer, sommaire entries not matched to a text (FR-2).
+- The collection report is two files (2026-12-11: replaces the planned `jo_report.py` →
+  `data/collection_report.md`). `make verify` (`scripts/jo_verify.py`) → `data/verify/report.md`:
+  sizes, numbering gaps, FR/AR parity, dates, reading direction, article and number order against
+  the French twin, OCR agreement. `make build` (`scripts/jo_build.py`) → `data/passages/build_report.md`:
+  passages per edition, pages recovered by OCR, sommaire entries not matched to a text (FR-2), twin linkage.
 - `make corpus` = scrape → parse → chunk → index. `data/` (PDFs, JSONL) is gitignored.
 
 **Acceptance:**
@@ -424,7 +427,7 @@ flowchart LR
         L --> J[("data/passages/*.jsonl")]
         J --> I["jo_index.py<br/>bge-m3 dense + BM25"]
         I --> Q[("Qdrant<br/>payload = passage")]
-        L --> R["collection_report.md"]
+        L --> R["verify/report.md<br/>build_report.md"]
     end
 
     subgraph online["Online (UI or ./run)"]
