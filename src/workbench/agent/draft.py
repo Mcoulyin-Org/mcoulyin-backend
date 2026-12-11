@@ -23,6 +23,14 @@ from workbench.agent.check import (
 )
 from workbench.agent.deps import AgentDeps
 from workbench.agent.document import split_clauses
+from workbench.agent.draft_templates import (
+    PLACEHOLDER_RULES,
+    Template,
+    choices,
+    outline,
+    pick,
+    search_topics,
+)
 from workbench.agent.verify import verify_reply
 from workbench.answer import cited_labels, render_legal, strip_labels
 from workbench.legal.models import AnswerRecord, Language, Passage, Task, Trace
@@ -82,8 +90,9 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     instruction = task.instruction or words["instruction"]
     budget = Budget(trace, MAX_LLM_CALLS)
 
-    doc_type, missing, queries = await _plan(deps, budget, brief, instruction, trace)
-    passages = await _rules(deps, [brief.strip() or instruction, *queries], trace)
+    doc_type, template, missing, queries = await _plan(deps, budget, brief, instruction, trace)
+    topics = search_topics(template, language)
+    passages = await _rules(deps, [brief.strip() or instruction, *queries, *topics], trace)
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
@@ -91,7 +100,17 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
         deps, budget, f"{brief}\n\n{instruction}", doc_type, language, passages, trace
     )
     draft = await _write(
-        deps, budget, brief, instruction, doc_type, language, missing, requirements, passages, trace
+        deps,
+        budget,
+        brief,
+        instruction,
+        doc_type,
+        template,
+        language,
+        missing,
+        requirements,
+        passages,
+        trace,
     )
     draft, notes = split_notes(draft, NOTES_HEADING[language])
     draft = await _self_check(
@@ -183,18 +202,22 @@ def _strings(value: object, limit: int, size: int = 300) -> list[str]:
 
 async def _plan(
     deps: AgentDeps, budget: Budget, brief: str, instruction: str, trace: Trace
-) -> tuple[str, list[str], list[str]]:
-    """Document type, the facts the brief lacks, and search queries (FR-7 step 1)."""
+) -> tuple[str, Template, list[str], list[str]]:
+    """Document type, its template, the facts the brief lacks, and search queries (FR-7
+    step 1)."""
     started = time.perf_counter()
-    system, user = build_brief_prompt(brief, instruction, language=trace.language)
+    system, user = build_brief_prompt(
+        brief, instruction, language=trace.language, templates=choices()
+    )
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
     doc_type = str((data or {}).get("doc_type") or "").strip()[:120]
     missing = _strings((data or {}).get("missing"), 15, 200)
     queries = _strings((data or {}).get("queries"), MAX_QUERIES)
+    template = pick((data or {}).get("template"), doc_type, brief)
     trace.add(
         "plan",
-        f"Plan: {doc_type or 'unknown type'}, {len(missing)} missing fact(s), "
+        f"Plan: {doc_type or 'unknown type'} ({template.key}), {len(missing)} missing fact(s), "
         f"{len(queries)} search queries"
         + ("" if data else f" (failed: {result.error or 'invalid reply'})"),
         detail={
@@ -210,7 +233,7 @@ async def _plan(
     )
     if not result.ok and result.error in ("not_configured", "providers_exhausted"):
         raise Refuse("unavailable", "fallback")
-    return doc_type, missing, queries
+    return doc_type, template, missing, queries
 
 
 async def _write(
@@ -219,6 +242,7 @@ async def _write(
     brief: str,
     instruction: str,
     doc_type: str,
+    template: Template,
     language: Language,
     missing: list[str],
     requirements: list[Requirement],
@@ -234,6 +258,8 @@ async def _write(
         missing,
         [(r.id, r.text, r.labels) for r in requirements],
         passages,
+        outline=outline(template, language),
+        placeholders=PLACEHOLDER_RULES[language],
     )
     result = await budget.call(deps.generator, system, user)
     draft = (result.text or "").strip() if result.ok else ""

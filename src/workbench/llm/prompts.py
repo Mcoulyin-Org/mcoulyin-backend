@@ -475,17 +475,21 @@ _BRIEF_SYSTEM = (
 Step: read the brief and plan the draft. Do not invent facts: what the brief does not say is
 missing.
 Reply with one JSON object and nothing else:
-{{"doc_type": "...", "parties": ["..."], "facts": ["..."], "missing": ["..."],
+{{"doc_type": "...", "template": "...", "parties": ["..."], "facts": ["..."], "missing": ["..."],
 "queries": [{{"text": "...", "language": "fr"}}, ...]}}
 - doc_type: the document to draft, in a few words (e.g. "contrat de travail à durée déterminée").
+- template: the key of the closest document model below, "generic" when none fits.
 - parties: the roles of the parties (e.g. "employeur", "salarié"), never real names.
 - facts: the facts the brief gives (durations, amounts, place, activity), one per entry.
 - missing: the facts the document needs that the brief does not give, one per entry, written
-  in {language} (they are shown to the user as a list to complete).
+  in {language} (they are shown to the user as a list to complete). Check each kind: the name
+  and address of every party, every amount (price, capital, salary), every date (start, end,
+  signature, delivery), the identifiers the document cites (tax number, register or card
+  number) and the place. A value the brief writes as a bracket, such as [NUMÉRO], is missing.
 - queries: 4 to 6 short search queries for the obligations, mandatory clauses, limits and
   prohibitions that apply to this document, each with "language" "fr" or "ar"; at least two in
   each language. Name the specific legal status, regime, procedure or institution involved, in
-  the formal words a statute uses for it, not in everyday wording."""
+  the formal words a statute uses for it, not in everyday wording.{templates}"""
 )
 
 _DRAFT_SYSTEM = (
@@ -493,10 +497,10 @@ _DRAFT_SYSTEM = (
     + """
 
 Step: write the document in {language}, in Markdown: a title, then numbered sections (articles
-or clauses) in the usual order for this kind of document.
+or clauses) in the usual order for this kind of document.{outline}
 - Use the facts of the brief. For every fact it does not give (names, dates, addresses, amounts,
   identifiers), write a placeholder in capitals in square brackets, such as [NOM DE L'EMPLOYEUR]
-  or [DATE DE DÉBUT]. Never invent a name, an identifier or any personal data.
+  or [DATE DE DÉBUT]. Never invent a name, an identifier or any personal data.{placeholders}
 - Cover every requirement listed below that applies to these parties.
 - Write each clause as the terms agreed between these parties, not as a summary of the law.
   Turn a legal limit into a term within it: the brief's value when the law allows it, otherwise
@@ -548,10 +552,18 @@ def _brief_block(brief: str, instruction: str) -> str:
 
 
 def build_brief_prompt(
-    brief: str, instruction: str, *, language: Language = "fr", today: date | None = None
+    brief: str,
+    instruction: str,
+    *,
+    language: Language = "fr",
+    templates: str = "",
+    today: date | None = None,
 ) -> tuple[str, str]:
+    """``templates``: the document models to choose from, one "- key: name" per line."""
     system = _BRIEF_SYSTEM.format(
-        today=(today or date.today()).isoformat(), language=LANGUAGE_NAMES[language]
+        today=(today or date.today()).isoformat(),
+        language=LANGUAGE_NAMES[language],
+        templates=f"\n\nDocument models:\n{templates}" if templates else "",
     )
     return system, f"{_brief_block(brief, instruction)}\n\nReply with the JSON object."
 
@@ -565,9 +577,13 @@ def build_draft_prompt(
     requirements: Sequence[tuple[int, str, Sequence[int]]],
     passages: Sequence[Passage],
     *,
+    outline: str = "",
+    placeholders: Sequence[str] = (),
     today: date | None = None,
 ) -> tuple[str, str]:
-    """``requirements`` are (id, text, labels); ``passages[0]`` is ``[S1]``."""
+    """``requirements`` are (id, text, labels); ``passages[0]`` is ``[S1]``. ``outline``: the
+    sections of this kind of document, one per line; ``placeholders``: how each kind of
+    missing fact is written."""
     rules = "\n".join(
         f"{rid}. {_escape_fence(text)} ({', '.join(f'S{n}' for n in labels)})"
         for rid, text, labels in requirements
@@ -577,6 +593,17 @@ def build_draft_prompt(
         today=(today or date.today()).isoformat(),
         language=LANGUAGE_NAMES[language],
         notes=NOTES_HEADING[language],
+        outline=(
+            "\n  Use these sections, in this order, dropping any the brief and the requirements "
+            f"leave empty and adding any they need:\n{outline}"
+            if outline
+            else ""
+        ),
+        placeholders=(
+            "\n  Placeholders by kind of fact:\n" + "\n".join(f"  - {p}" for p in placeholders)
+            if placeholders
+            else ""
+        ),
         requirements=rules or "(none)",
         passages=blocks or "(No passages.)",
     )
