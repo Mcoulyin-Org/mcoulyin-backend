@@ -657,3 +657,63 @@ def test_a_pasted_pool_rotates_around_a_cooled_key_and_each_spent_one(tmp_path: 
 
     assert len(set(keys_used)) == 4  # four pasted keys served four questions
     assert chain._pick() is None  # and the pool is genuinely empty afterwards
+
+
+async def test_sole_slot_timeout_does_not_park_provider_or_escalate(tmp_path: Path) -> None:
+    """Issue #69: a timeout on the only provider must not trigger 120 s of providers_exhausted."""
+    chain, clients, clock = build(
+        tmp_path,
+        llm_model="openai/google/gemma-4-31B",
+        openai_api_key="k1",
+    )
+    only_client = next(iter(clients.values()))
+    only_client.outcomes.append(GenerationResult(None, GenerationUsage(1), "timeout"))
+
+    first = await chain.generate("s", "u")
+    second = await chain.generate("s", "u")  # immediately after, same timestamp
+
+    assert first.error == "timeout"
+    assert second.ok and second.provider == "openai"
+    assert chain._slots[0].level == 0
+    assert chain._slots[0].blocked_until <= clock.now
+
+
+def test_multi_slot_timeout_pauses_briefly_without_escalating_level(tmp_path: Path) -> None:
+    chain, _, clock = build(tmp_path, gemini_api_key="k", llm_providers="gemini")
+    slot = chain._slots[0]
+    timeout = GenerationResult(None, GenerationUsage(1), "timeout")
+
+    chain._settle(slot, timeout)
+    first = slot.blocked_until - clock.now
+    clock.now += first + 1
+    chain._settle(slot, timeout)
+    second = slot.blocked_until - clock.now
+
+    assert (first, second) == (10.0, 10.0)
+    assert slot.level == 0
+
+
+def test_sole_slot_5xx_uses_short_pause_instead_of_escalating_blackout(tmp_path: Path) -> None:
+    chain, _, clock = build(
+        tmp_path,
+        llm_model="openai/google/gemma-4-31B",
+        openai_api_key="k1",
+    )
+    slot = chain._slots[0]
+    failure = GenerationResult(None, GenerationUsage(1), "provider_5xx")
+
+    chain._settle(slot, failure)
+    first = slot.blocked_until - clock.now
+    assert chain._pick() is None
+    clock.now += 6
+    assert chain._pick() is slot
+
+    chain._settle(slot, failure)
+    second = slot.blocked_until - clock.now
+
+    assert (first, second) == (5.0, 5.0)
+    assert slot.level == 0
+
+
+def test_default_llm_timeout_covers_heavy_document_and_draft_steps() -> None:
+    assert Settings().llm_timeout_s == 90
