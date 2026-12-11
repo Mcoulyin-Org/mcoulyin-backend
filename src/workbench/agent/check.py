@@ -17,6 +17,7 @@ import structlog
 from workbench.agent.budget import Budget, json_object
 from workbench.agent.deps import AgentDeps
 from workbench.agent.document import Clause, find_quote, read_document, split_clauses
+from workbench.agent.language import script_language
 from workbench.agent.verify import verify_claims
 from workbench.answer import cite, cited_labels
 from workbench.legal.models import AnswerRecord, Citation, Language, Passage, Task, Trace
@@ -111,22 +112,22 @@ class Refuse(Exception):
 async def check_document(
     task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps
 ) -> AnswerRecord:
-    language = trace.language
     trace.model = deps.model
     try:
         return await _check(task, trace, base_dir, deps)
     except Refuse as stop:
         trace.outcome = stop.outcome  # type: ignore[assignment]
-        return AnswerRecord.refusal(task.id, TEXT[language][stop.key])
+        return AnswerRecord.refusal(task.id, TEXT[trace.language][stop.key])
 
 
 async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps) -> AnswerRecord:
+    budget = Budget(trace, MAX_LLM_CALLS)
+    clauses, cut = await _read(task, base_dir, deps, trace)
+    if not any(ch.isalpha() for ch in task.instruction or ""):  # answer in the document's language
+        trace.language = script_language(" ".join(c.text for c in clauses))
     language = trace.language
     words = TEXT[language]
     instruction = task.instruction or words["instruction"]
-    budget = Budget(trace, MAX_LLM_CALLS)
-
-    clauses, cut = await _read(task, base_dir, deps, trace)
     doc_type, queries = await _classify(deps, budget, instruction, clauses, trace)
     passages = await retrieve_rules(deps, [instruction, *queries], trace)
     if not passages:
@@ -224,7 +225,10 @@ async def _read(
     task: Task, base_dir: Path | None, deps: AgentDeps, trace: Trace
 ) -> tuple[list[Clause], bool]:
     started = time.perf_counter()
-    path = (base_dir or Path.cwd()) / (task.document or "")
+    candidates = [(base_dir or Path.cwd()) / (task.document or "")]
+    if base_dir is not None:  # else a path given from where ./run was started
+        candidates.append(Path.cwd() / (task.document or ""))
+    path = next((c for c in candidates if c.is_file()), candidates[0])
     if not path.is_file():
         trace.add("error", f"Document not found: {task.document}")
         raise Refuse("not_found")
