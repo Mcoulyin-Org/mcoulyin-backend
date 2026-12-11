@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -221,6 +222,8 @@ def test_run_shell_script_uses_agent_solve_and_writes_valid_answers(tmp_path: Pa
         capture_output=True,
         text=True,
         check=False,
+        # No models: every task is refused, with no LLM call even on a laptop with real ones
+        env={**os.environ, "MODELS_DIR": str(tmp_path / "no-models")},
     )
     assert proc.returncode == 0, proc.stderr
 
