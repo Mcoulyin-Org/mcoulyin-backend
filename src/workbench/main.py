@@ -11,12 +11,16 @@ from uuid import NAMESPACE_URL, uuid5
 
 import structlog
 from fastapi import FastAPI, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
+from workbench.agent import configure_default
 from workbench.answer_cache import AnswerCache
 from workbench.api.chat import router as chat_router
 from workbench.api.documents import router as documents_router
 from workbench.api.feedback import router as feedback_router
 from workbench.api.health import router as health_router
+from workbench.api.passages import router as passages_router
+from workbench.api.tasks import router as tasks_router
 from workbench.config import Settings, get_settings
 from workbench.conversation import ConversationStore
 from workbench.errors import IngestError, install_error_handlers
@@ -398,6 +402,7 @@ def create_app(
         if isinstance(app_state.documents, RealDocumentBackend):
             pipeline = await ingest_pipeline.init_pipeline()
             app_state.retrieval = HybridRetriever.from_pipeline(pipeline)
+            await configure_default(app_state.settings)  # else every task is refused
         try:
             yield
         finally:
@@ -412,6 +417,16 @@ def create_app(
     app.include_router(feedback_router)
     app.include_router(documents_router)
     app.include_router(chat_router)
+    app.include_router(tasks_router)
+    app.include_router(passages_router)
+    origins = [o.strip() for o in app_settings.cors_origins.split(",") if o.strip()]
+    if origins:  # the web UI runs from its own repo, on another origin
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
     return app
 
 
