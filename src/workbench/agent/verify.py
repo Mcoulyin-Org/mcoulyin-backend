@@ -24,6 +24,7 @@ Call = Callable[[str, str], Awaitable[GenerationResult]]
 # A claim ends at a sentence end followed by spaces, or at a line break (list items).
 _BOUNDARY = re.compile(r"(?<=[.!?؟])[ \t]+|\n+")
 _LEADING_LABELS = re.compile(r"^\s*(?:[\[【［][^\[\]【】［］]*[\]】］]\s*)+")
+_LIST_ITEM = re.compile(r"^(?:[-*•–]|\d{1,2}[.)])\s+")
 _TRUE = {"true", "yes", "oui", "supported", "1"}
 _FALSE = {"false", "no", "non", "unsupported", "not supported", "0"}
 
@@ -69,6 +70,26 @@ def split_claims(reply: str, count: int) -> list[Claim]:
         carried = cited_labels(nxt.group(0), count) if nxt else []
         claims.append(Claim(piece, tuple(dict.fromkeys([*own, *carried]))))
     return claims
+
+
+def in_context(claims: Sequence[Claim]) -> list[str]:
+    """Each claim's text as the verifier should read it: labels removed, and a list item led by
+    the line that introduces it.
+
+    "Ils ne peuvent, pendant deux ans : / - exercer une activité [S1]" would otherwise send the
+    bare "- exercer une activité", whose subject and limits are in the lead-in, and a correct
+    item gets judged unsupported. Only the item is dropped if it fails, never its lead-in.
+    """
+    texts: list[str] = []
+    lead = ""
+    for claim in claims:
+        text = strip_labels(claim.text).strip()
+        if lead and _LIST_ITEM.match(text):
+            texts.append(f"{lead} {text}")
+            continue
+        lead = text if text.endswith((":", "：")) else ""
+        texts.append(text)
+    return texts
 
 
 def parse_verdicts(reply: str) -> dict[int, bool] | None:
@@ -149,7 +170,10 @@ async def verify_reply(
     if not labelled:
         return Verification(reply, 0)
     verdicts = await verify_claims(
-        [(strip_labels(c.text), c.labels) for c in claims], passages, call, drafting=drafting
+        list(zip(in_context(claims), (c.labels for c in claims), strict=True)),
+        passages,
+        call,
+        drafting=drafting,
     )
     if verdicts.error:
         return Verification(reply, len(labelled), usage=verdicts.usage, error=verdicts.error)

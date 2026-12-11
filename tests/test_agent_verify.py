@@ -156,3 +156,32 @@ async def test_the_loop_keeps_the_answer_when_the_verifier_fails(retriever):
     )
     assert not record.refused
     assert "skipped" in trace.steps[-1].title
+
+
+def test_list_items_are_verified_with_their_lead_in():
+    from workbench.agent.verify import in_context, split_claims
+
+    reply = (
+        "Ils ne peuvent exercer [S1].\n"
+        "Pendant deux (2) ans, il leur est interdit :\n"
+        "- d'exercer une activité [S1].\n"
+        "2) d'avoir des intérêts [S1].\n"
+        "Le délai court dès la fin des fonctions [S2].\n"
+        "- un tiret sans introduction [S2]."
+    )
+    assert in_context(split_claims(reply, 2)) == [
+        "Ils ne peuvent exercer.",
+        "Pendant deux (2) ans, il leur est interdit :",
+        "Pendant deux (2) ans, il leur est interdit : - d'exercer une activité.",
+        "Pendant deux (2) ans, il leur est interdit : 2) d'avoir des intérêts.",
+        "Le délai court dès la fin des fonctions.",
+        "- un tiret sans introduction.",
+    ]
+
+
+async def test_a_dropped_list_item_leaves_its_lead_in():
+    reply = "Il est interdit :\n- d'exercer [S1].\n- de voler [S1]."
+    call = OneCall(verdict(True, False))
+    checked = await verify_reply(reply, PASSAGES, call)
+    assert checked.reply == "Il est interdit :\n- d'exercer [S1]."
+    assert "1. Il est interdit : - d'exercer. (cites S1)" in call.prompts[0][1]
