@@ -58,7 +58,7 @@ the one to work in by default.
 | **P1 Corpus** (`nisbenz`) | `scripts/jo_*.py`, `src/workbench/ingest/legal_chunk.py`, `src/workbench/text/normalize.py`, collection report. From Fri 14:00: Arabic quality |
 | **P2 Agent** (`rmz-24`) | `src/workbench/agent/`, `src/workbench/llm/prompts.py`, `src/workbench/answer.py`, the verifier. Sole owner of `agent.solve` |
 | **P3 Run / eval / gateway** (`abdelrzz9`) | `run`, `src/workbench/runner/`, `eval/legal/`, `src/workbench/llm/providers.py`, `scripts/validate_answers.py`. Approves changes after the freeze |
-| **P4 UI / docs / pitch** (`AnisCHD`) | `ui/`, `src/workbench/api/`, `README.md`, `LICENSE`, `eval/legal/files/`. From Fri 14:00: co-owns drafting (`src/workbench/agent/draft_templates/`) |
+| **P4 UI / docs / pitch** (`AnisCHD`) | The front-end repo (https://github.com/Mcoulyin-Org/qanun-frontend), `src/workbench/api/`, `README.md`, `LICENSE`, `eval/legal/files/`. From Fri 14:00: co-owns drafting (`src/workbench/agent/draft_templates/`) |
 
 ### Frozen contracts (changing one needs all four to approve the PR)
 
@@ -90,7 +90,7 @@ make corpus                           # scrape → parse → chunk → index (ho
 uv run python scripts/validate_answers.py answers.json
 uv run python -m eval.legal.run_retrieval --label <name>
 ./run eval/legal/tasks_dev.json out/dev.json && uv run python -m eval.legal.score out/dev.json
-make dev                              # API + UI on http://localhost:8000
+make dev                              # API on http://localhost:8000 (the UI is in the front-end repo)
 ```
 
 ## Code conventions
