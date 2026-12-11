@@ -535,7 +535,12 @@ e.g. a text for doctorate holders doing research when the brief hires an account
 of a ministry or a public administration when the employer is a private company, one
 profession, region or company the brief is not about, or a single act such as an approval, a
 nomination or a licence granted to someone else. A general text (a code, a law on the
-subject), or one whose title does not narrow its scope, can govern it. When in doubt, keep it.
+subject), or one whose title does not narrow its scope, can govern it. So can a text on a body,
+a label, a register, a regime or a procedure the brief's parties hold, use or deal with, even
+when its title is about that body's organisation rather than this kind of document (the
+committee that grants a label the brief's company holds, the agency that keeps a register the
+brief's party is on). Never leave a text out only because its subject is not the document
+itself. When in doubt, keep it.
 Reply with one JSON object and nothing else:
 {{"exclude": [{{"key": "...", "reason": "..."}}]}}
 - key: exactly one of the keys listed; reason: a few words. An empty list keeps every text."""
