@@ -135,6 +135,13 @@ def test_gold_match_refusals_and_bilingual_checks():
     assert m.parity_gap(0.85, 0.72) == 0.13
 
 
+@pytest.mark.parametrize("answer", ["dans la limite de 30 % des postes", "30\u202f%", "30%"])
+def test_gold_match_ignores_the_space_before_a_percent_sign(answer):
+    assert m.gold_match(answer, ["30%"]) == (True, [])
+    assert m.gold_match(answer, ["30 %"]) == (True, [])
+    assert m.gold_match(answer, ["40%"])[0] is False
+
+
 def test_contractnli_per_class_and_factscore_length_penalty():
     prf = m.per_class_prf(
         ["satisfied", "contradicted", "missing", "contradicted"],
