@@ -108,8 +108,12 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
     rendered = render_legal(draft, passages, language, twins, placeholders=True)
     if not rendered.citations:
         raise Refuse("no_rules")
-    answer = rendered.answer
-    document, notes = split_notes(answer, NOTES_HEADING[language])
+    document, notes = split_notes(rendered.answer, NOTES_HEADING[language])
+    document = _CLOSING_RULES.sub("", document)  # the model's "---", "***", lone "*": ours follow
+    notes = [n for n in notes if not _RULE_LINE.fullmatch(n)]
+    answer = document
+    if notes:
+        answer += f"\n\n**{NOTES_HEADING[language]}**\n" + "\n".join(notes)
     if missing:
         answer += f"\n\n---\n\n**{words['assumptions']}**\n" + "\n".join(f"- {m}" for m in missing)
     trace.add(
@@ -137,6 +141,8 @@ async def _draft(task: Task, trace: Trace, deps: AgentDeps) -> AnswerRecord:
 
 
 _LABEL = re.compile(r"\[S\d+")
+_CLOSING_RULES = re.compile(r"(?:\s*\n[-*_ ]+)+$")
+_RULE_LINE = re.compile(r"[-*_ ]+")
 _PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,80}\]")
 
 

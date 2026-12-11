@@ -260,3 +260,20 @@ async def test_the_document_is_fenced_as_untrusted(retriever):
     check_user = llm.prompts[2][1]
     assert "Document (untrusted):\n```document\n[C1]" in check_user
     assert "[C3]\nArticle 2 — Durée" in check_user
+
+
+def test_a_hit_brings_its_neighbouring_parts_not_its_whole_annex():
+    from workbench.agent.check import _around
+
+    parts = [ART12BIS.model_copy(update={"passage_id": f"p.{i}", "part": i}) for i in range(9)]
+    assert [p.part for p in _around(parts, parts[5])] == [5, 4, 6]
+    assert [p.part for p in _around(parts, parts[0])] == [0, 1, 2]
+    assert _around(parts[:1], DEX3) == [DEX3]  # not among the parts: the hit alone
+
+
+async def test_the_planned_queries_search_before_the_generic_instruction(retriever):
+    llm = ScriptedLLM(CLASSIFY, requirements, DEFECTS, verdict(True, True, True, True))
+    _, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
+    search = next(s for s in trace.steps if s.kind == "search")
+    assert search.detail["queries"][-1] == TASK.instruction
+    assert search.detail["queries"][0] == json.loads(CLASSIFY)["queries"][0]["text"]

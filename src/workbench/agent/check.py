@@ -26,6 +26,7 @@ from workbench.llm.prompts import (
     build_classify_prompt,
     build_requirements_prompt,
 )
+from workbench.retrieval.passages import PassageHit
 
 log = structlog.get_logger(__name__)
 
@@ -33,8 +34,9 @@ MAX_LLM_CALLS = 15  # PRD FR-6
 MAX_QUERIES = 6
 PER_QUERY_TOP_N = 5
 MAX_PASSAGES = 16
+MAX_PARTS_PER_HIT = 3  # a hit in a long annex brings its neighbours, not the whole annex
 MAX_REQUIREMENTS = 12
-CHECK_BATCH = 8  # requirements per check call
+CHECK_BATCH = 4  # requirements per check call: 4 findings per reply, well under the output cap
 
 Status = str  # "satisfied" | "contradicted" | "missing"
 # The prompt also allows "not_applicable": such verdicts are dropped (neither a finding nor a
@@ -260,7 +262,7 @@ async def _classify(
 ) -> tuple[str, list[str]]:
     started = time.perf_counter()
     system, user = build_classify_prompt(
-        instruction, [(c.id, c.title) for c in clauses], language=trace.language
+        instruction, [(c.id, c.title, c.text) for c in clauses], language=trace.language
     )
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
@@ -290,20 +292,47 @@ async def _classify(
 
 
 async def retrieve_rules(deps: AgentDeps, queries: list[str], trace: Trace) -> list[Passage]:
+    """The rules for a document or a brief: the hits of every query, taken in turns.
+
+    ``queries[0]`` is the user's instruction, often generic ("Vérifie la conformité de ce
+    contrat"): it searches last, so the planned queries come first. Hits are taken one per
+    query in turn, and each brings at most ``MAX_PARTS_PER_HIT`` parts of its article (the hit
+    and its neighbours), so no single query or long annex fills the context.
+    """
     started = time.perf_counter()
-    hits = {}
-    for query in queries:
-        for hit in await deps.retriever.retrieve(query, top_n=PER_QUERY_TOP_N):
-            hits.setdefault(hit.passage.passage_id, hit)
-    passages = (await deps.retriever.expand(list(hits.values())))[:MAX_PASSAGES]
+    ordered = [*queries[1:], *queries[:1]] if len(queries) > 1 else list(queries)
+    per_query = [await deps.retriever.retrieve(q, top_n=PER_QUERY_TOP_N) for q in ordered]
+    hits: dict[str, PassageHit] = {}
+    for rank in range(PER_QUERY_TOP_N):
+        for found in per_query:
+            if rank < len(found):
+                hits.setdefault(found[rank].passage.passage_id, found[rank])
+    passages: list[Passage] = []
+    seen: set[str] = set()
+    for hit in hits.values():
+        if len(passages) >= MAX_PASSAGES:
+            break
+        for part in _around(await deps.retriever.article(hit.passage), hit.passage):
+            if part.passage_id not in seen and len(passages) < MAX_PASSAGES:
+                seen.add(part.passage_id)
+                passages.append(part)
     trace.add(
         "search",
         f"Search the rules: {len(queries)} queries, {len(passages)} passages",
-        detail={"queries": queries, "hits": list(hits)},
+        detail={"queries": ordered, "hits": list(hits)},
         passages=[p.passage_id for p in passages],
         duration_ms=_ms(started),
     )
     return passages
+
+
+def _around(parts: list[Passage], hit: Passage) -> list[Passage]:
+    """The hit's part first, then its neighbours, at most ``MAX_PARTS_PER_HIT`` in all."""
+    index = next((i for i, p in enumerate(parts) if p.passage_id == hit.passage_id), None)
+    if index is None:
+        return [hit]
+    near = sorted(range(len(parts)), key=lambda i: (abs(i - index), i))[:MAX_PARTS_PER_HIT]
+    return [parts[i] for i in sorted(near, key=lambda i: (i != index, i))]
 
 
 def _labels(sources: object, count: int) -> tuple[int, ...]:
