@@ -24,6 +24,10 @@ Put fictional PDF/DOCX files under `eval/legal/files/`:
 {"id":"brief_ar_01","lang":"ar","brief":"عقد عمل محدد المدة لإطار لمدة 6 أشهر","instruction":"حرر العقد مع الاستشهاد بالمواد.","expected_obligations":[{"obligation_id":"ob1","text_key":"loi-25-9001","article":"12 bis","description":"تحديد فترة التجربة بما لا يتجاوز 6 أشهر"}],"required_sections":["الأطراف","الموضوع","فترة التجربة"]}
 ```
 
+A defect or an obligation may list `"also": [{"text_key": "…", "article": "…"}]`: other articles
+that state the same rule (an implementing decree, the amended article). Citing the gold article
+or any of them counts as finding the item (`citation_recall_key`).
+
 ## 2. Commands
 
 ```bash

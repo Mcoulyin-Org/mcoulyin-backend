@@ -83,6 +83,16 @@ class QALabel(BaseModel):
         return {"id": self.id, "question": self.question}
 
 
+class AltArticle(BaseModel):
+    """Another article that states the same rule as a label's gold one (an implementing decree,
+    a sibling article): citing it counts as finding the item."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    text_key: str = Field(min_length=1)
+    article: str = Field(min_length=1)
+
+
 class DefectLabel(BaseModel):
     """One planted defect in a fictional test document (ContractNLI-style)."""
 
@@ -93,6 +103,7 @@ class DefectLabel(BaseModel):
     text_key: str = Field(min_length=1)
     article: str = Field(min_length=1)
     description: str = Field(min_length=1)
+    also: tuple[AltArticle, ...] = ()  # accepted alternatives to (text_key, article)
 
 
 class DocLabel(BaseModel):
@@ -124,6 +135,7 @@ class ObligationLabel(BaseModel):
     text_key: str = Field(min_length=1)
     article: str = Field(min_length=1)
     description: str = Field(min_length=1)
+    also: tuple[AltArticle, ...] = ()  # accepted alternatives to (text_key, article)
 
 
 class BriefLabel(BaseModel):

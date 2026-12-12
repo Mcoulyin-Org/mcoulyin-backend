@@ -116,6 +116,30 @@ def test_passage_integrity_and_key_citation_metrics():
     assert cm["f1"] == 1.0
 
 
+def test_an_also_article_counts_as_finding_the_item():
+    defect = DefectLabel.model_validate(
+        {
+            "defect_id": "d1",
+            "category": "contradicted",
+            "text_key": "loi-25-9001",
+            "article": "12",
+            "description": "Fictional defect.",
+            "also": [{"text_key": "dex-25-9002", "article": "3"}],
+        }
+    )
+    keys = [
+        {m.match_key(defect.text_key, defect.article)}
+        | {m.match_key(a.text_key, a.article) for a in defect.also},
+        {("loi-25-9001", "14")},
+    ]
+    assert m.item_key_recall(["f2025090.dex-25-9002.art3.0"], keys) == 0.5
+    assert m.item_key_recall(["f2025090.loi-25-9001.art12.0"], keys) == 0.5
+    assert m.item_key_recall(["f2025090.loi-25-9001.art13.0"], keys) == 0.0
+    assert m.item_key_recall([], []) == 0.0
+    with pytest.raises(ValueError):
+        DefectLabel.model_validate({**defect.model_dump(), "also": [{"text_key": "x"}]})
+
+
 def test_gold_match_refusals_and_bilingual_checks():
     ok, missing = m.gold_match(
         "La durée est de 36 mois et le montant de 402 500 DA.", ["36", "402,500"]
