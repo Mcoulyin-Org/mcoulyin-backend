@@ -32,6 +32,10 @@ don't parse them, the counts are in `detail`.
   as the agent adds it, the final `answer` step included, and all calls finish before `solve`
   returns. A callback that raises is logged and skipped; one still busy 5 s after the task
   ends is cancelled. It never slows or breaks the task, and the returned trace is the same.
+- A scenario tree leaf calls `solve(task, facts=[{question, answer}], passages=[id, …])`. The
+  facts reach the prompts as the user's own statements (the Q&A answer and rewrite, the check's
+  instruction, the draft's brief: an answered fact is never listed in `missing`) and are never
+  cited. The passages are pinned first (see the `search` rows). Without them, nothing changes.
 
 ## Outcomes
 
@@ -59,7 +63,7 @@ nothing (at most 3 rounds).
 | Step | `detail` |
 |---|---|
 | `plan` "Rewrite the question for search" | `query`, `translations` (`{"ar": "…"}`), `error` |
-| `search` "Search round N[ in dex-19-379 and its amendments][, art. 16 fetched][, N passage(s) of the previous answer kept]: …" | `query`, `arms` (`[{text, language}]`), `filter` (text keys), `pinned` (passage IDs of named articles, then of the articles the previous answer cited), `hits` (`[{id, score}]`) |
+| `search` "Search round N[ in dex-19-379 and its amendments][, art. 16 fetched][, N passage(s) from the request pinned][, N passage(s) of the previous answer kept]: …" | `query`, `arms` (`[{text, language}]`), `filter` (text keys), `pinned` (passage IDs of named articles, then of the passages the request sent (a scenario tree leaf's `passages`), then of the articles the previous answer cited), `hits` (`[{id, score}]`) |
 | `answer` "Answer citing N article(s)" / "Answer: not found in these passages" | `not_found`, `invalid_labels`, `citations` (`[{text, article}]`), `provider` |
 | `verify` "Verify: dropped N of M claim(s)" / "all M claim(s) supported" / "skipped (…), answer kept" | `checked`, `dropped` (sentences removed), `error`, `citations` (after the drop) |
 
@@ -76,6 +80,7 @@ requirements) → `verify` → **`answer`**.
 | `read` "Read d01_cdd.txt: 5 clause(s)[ (cut: too long)]" | `file`, `clauses` (`[{id: "C1", title, page}]`), `cut` |
 | `plan` "Classify: …" | `doc_type`, `domain`, `queries`, `error` |
 | `search` "Search the rules: …" | `queries`, `hits` |
+| `search` "Pinned N passage(s) from the request" | `pinned` (the passage IDs the request sent, a scenario tree leaf's `passages`, that are in the index). Put first among the rules; `step.passages` is the merged list. Only when the request sends passages |
 | `plan` "Checklist: N requirement(s)" | `requirements` (`[{id, text, kind, passages}]`; `kind` is `content`, a clause the document should hold, or `duty`, an act of a party outside the document), `error` |
 | `check` "Check N requirement(s): …" | `findings` (`[{requirement, status, clause, quote, issue, fix}]`, before the verifier; `clause` is the clause id or `null`), `not_judged` (requirement ids), `duties_not_missing` (ids of `duty` requirements the model called missing: dropped, a document can't lack a party's act), `error` |
 | `verify` "Verify: dropped N of M finding(s)" | `dropped` (rule texts), `dropped_requirements` (ids), `error`. M counts the issues before they are merged (see below), so it can exceed the report's issue count |
@@ -123,6 +128,7 @@ Steps: `plan` (brief) → `search` → `plan` (scope) → [`search` (in the gove
 | `plan` "Plan: …" | `doc_type`, `parties`, `facts`, `missing`, `queries`, `error` |
 | `search` "Search the rules: …" | As for the document check. The brief's text is the last query (instead of the instruction) |
 | `plan` "Scope: N of M text(s) kept, K passage(s) left out" | `excluded` (`[{text_key, reason}]`: the texts whose title shows they govern other parties, a sector or a kind of act the brief isn't about; their passages are dropped and the governing text is picked from the rest), `error` (the call failed: every text is kept). Absent when the first search found nothing. `step.passages` are the kept ones |
+| `search` "Pinned N passage(s) from the request" | As for the document check, after the searches |
 | `search` "Search in loi-23-12: …" | `queries`, `hits`, `filter` (the text keys searched: the text most of the first search's citable passages come from). Only new passages, in `step.passages`. Absent when the first search found no citable article |
 | `plan` (checklist), `check` | As for the document check. Here `check` is the draft's self-check |
 | `draft` "Draft: N chars, M passage(s) cited" | `chars`, `labels`, `error` |

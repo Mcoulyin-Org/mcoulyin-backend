@@ -84,6 +84,17 @@ def task_language(task: Task) -> Language:
     return script_language(" ".join(t for t in (task.question, task.brief, task.instruction) if t))
 
 
+def _fact_pairs(facts: Sequence[object]) -> tuple[tuple[str, str], ...]:
+    """(question, answer) of each fact, from objects or mappings; blank answers left out."""
+    pairs = []
+    for fact in facts:
+        get = fact.get if isinstance(fact, dict) else lambda key, f=fact: getattr(f, key, "")
+        question, answer = str(get("question") or "").strip(), str(get("answer") or "").strip()
+        if answer:
+            pairs.append((question, answer))
+    return tuple(pairs)
+
+
 def _configured_only(agent) -> Agent:
     """Refuse (``fallback``) when no retriever or LLM is configured, else run ``agent``."""
 
@@ -92,14 +103,13 @@ def _configured_only(agent) -> Agent:
         trace: Trace,
         base_dir: Path | None,
         deps: AgentDeps | None,
-        *,
-        history: Sequence[HistoryMessage] = (),
+        **context,
     ) -> AnswerRecord:
         if deps is None:
             trace.add("error", "No retriever or LLM configured: refused")
             trace.outcome = "fallback"
             return AnswerRecord.refusal(task.id, REFUSAL_NOT_CONFIGURED[trace.language])
-        return await agent(task, trace, base_dir, deps, history=history)
+        return await agent(task, trace, base_dir, deps, **context)
 
     return run
 
@@ -111,8 +121,10 @@ async def _question(
     deps,
     *,
     history: Sequence[HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
-    return await answer_question(task, trace, deps, history=history)
+    return await answer_question(task, trace, deps, history=history, facts=facts, pinned=pinned)
 
 
 async def _document(
@@ -122,8 +134,10 @@ async def _document(
     deps,
     *,
     history: Sequence[HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
-    return await check_document(task, trace, base_dir, deps)
+    return await check_document(task, trace, base_dir, deps, facts=facts, pinned=pinned)
 
 
 async def _brief(
@@ -133,8 +147,12 @@ async def _brief(
     deps,
     *,
     history: Sequence[HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
-    return await draft_document(task, trace, base_dir, deps, history=history)
+    return await draft_document(
+        task, trace, base_dir, deps, history=history, facts=facts, pinned=pinned
+    )
 
 
 AGENTS: dict[TaskKind, Agent] = {
@@ -151,6 +169,8 @@ async def solve(
     deps: AgentDeps | None = None,
     on_step: StepCallback | None = None,
     history: Sequence[HistoryMessage] = (),
+    facts: Sequence[object] = (),
+    passages: Sequence[str] = (),
 ) -> tuple[AnswerRecord, Trace]:
     """Solve one task. Never raises: any failure becomes a refused record.
 
@@ -161,7 +181,18 @@ async def solve(
     It runs beside the agent, so a slow callback never slows the task; one that raises is
     logged and skipped, and one still busy ``STEP_DRAIN_SECONDS`` after the task ends is
     cancelled. The returned trace is the same either way.
+
+    ``facts`` and ``passages`` come from a scenario tree leaf: the user's answers along the
+    path (``{question, answer}`` objects or mappings), given to the agent as the user's
+    situation and never cited, and the passage IDs its questions relied on, put first.
     """
+    context: dict = {}
+    if history:
+        context["history"] = history
+    if pairs := _fact_pairs(facts):
+        context["facts"] = pairs
+    if passages:
+        context["pinned"] = tuple(passages)
     start = time.perf_counter()
     try:
         language = task_language(task)
@@ -170,11 +201,11 @@ async def solve(
         language = "fr"
     fields = {"task_id": task.id, "task_kind": task.kind, "language": language, "model": NO_MODEL}
     if on_step is None:
-        return await _solve(task, Trace(**fields), base_dir, deps, start, history)
+        return await _solve(task, Trace(**fields), base_dir, deps, start, context)
     live = _LiveTrace(**fields)
     delivery = asyncio.create_task(_deliver(live, on_step))
     try:
-        record, trace = await _solve(task, live, base_dir, deps, start, history)
+        record, trace = await _solve(task, live, base_dir, deps, start, context)
     except BaseException:  # cancelled (the runner's timeout): stop delivering too
         delivery.cancel()
         raise
@@ -192,14 +223,11 @@ async def _solve(
     base_dir: Path | None,
     deps: AgentDeps | None,
     start: float,
-    history: Sequence[HistoryMessage] = (),
+    context: dict | None = None,
 ) -> tuple[AnswerRecord, Trace]:
     try:
         agent_fn = AGENTS[task.kind]
-        if history:
-            record = await agent_fn(task, trace, base_dir, deps or configured(), history=history)  # type: ignore[call-arg]
-        else:
-            record = await agent_fn(task, trace, base_dir, deps or configured())
+        record = await agent_fn(task, trace, base_dir, deps or configured(), **(context or {}))  # type: ignore[call-arg]
         if record.id != task.id:
             raise ValueError(f"agent returned a record for {record.id!r}")
     except Exception as exc:
