@@ -64,6 +64,9 @@ class PathStep(BaseModel):
     question: str
     answer: str
     choice_id: str | None = None
+    # The labels the question offered, when the UI sends them: the answer rules the others out
+    # ("Autre" means none of them), which the answer alone doesn't say.
+    choices: list[str] = Field(default_factory=list)
 
 
 class Choice(BaseModel):
@@ -153,7 +156,7 @@ async def _next(
         trace.add("answer", "Interview: no passages found, ready")
         return _ready(path, [], "no_passages")
 
-    answers = [(s.question, s.answer) for s in path]
+    answers = [(s.question, _answer(s)) for s in path]
     question_id = f"q{len(path) + 1}"
     searched = False
     dropped = 0
@@ -279,6 +282,14 @@ def request_text(root: InterviewRoot) -> str:
         if isinstance(value, str) and value.strip():
             parts.append(value.strip())
     return "\n".join(p for p in parts if p.strip())
+
+
+def _answer(step: PathStep) -> str:
+    """The answer as the prompt shows it: with the choices it was picked from, if any."""
+    others = [c for c in step.choices if c.strip() and c.strip() != step.answer.strip()]
+    if not step.choice_id or not others:
+        return step.answer
+    return f"{step.answer} (chosen instead of: {' / '.join(o.strip() for o in others)})"
 
 
 def _ready(path: list[PathStep], passages: list[str], reason: ReadyReason) -> InterviewStep:

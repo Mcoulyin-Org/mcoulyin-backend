@@ -94,6 +94,13 @@ def test_a_path_is_forwarded_and_ends_ready(client, asked) -> None:
     assert asked[0]["path"][0].choice_id == "c1" and asked[0]["passages"] == [SPLIT]
 
 
+def test_a_path_step_may_carry_the_choices_it_offered(client, asked) -> None:
+    step = {**STEP, "choices": ["Oui", "Non"]}
+    response = client.post(URL, json={"root": ROOT, "path": [step]}, headers=AUTH)
+    assert response.status_code == 200
+    assert asked[0]["path"][0].choices == ["Oui", "Non"]
+
+
 def test_a_finding_root_carries_its_finding(client, asked) -> None:
     root = {"kind": "finding", "text": "Contrat fictif", "finding": FINDING}
     assert client.post(URL, json={"root": root}, headers=AUTH).status_code == 200
