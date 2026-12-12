@@ -241,6 +241,11 @@ age, deadline, condition and exception in the claim must match the passages exac
 not supported when the cited passages do not state it, state something different, or only state
 a related fact, even if the claim might be true. Judge only from the passages, never from your
 own knowledge.
+A claim may start with "(context, not judged: …)": that text only says what the claim is about
+and may come from other passages. Judge only what follows it.
+When the cited passages give different values because one of them amends the other ("est
+modifié et rédigé comme suit", "تعدل وتتمم"), the amended wording is the law: a claim stating it is
+supported.
 
 Reply with one JSON object and nothing else:
 {"claims": [{"id": 1, "supported": true}, {"id": 2, "supported": false}]}
