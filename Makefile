@@ -9,7 +9,8 @@ FAST_TESTS  := not ocr and not tokenizer and not embedder and not reranker
 MODEL_TESTS := ocr or tokenizer or embedder or reranker
 
 .PHONY: help dev env install up down restart logs ps health ingest ask stream docs models \
-        test test-models lint format check eval clean reset scrape verify build fixture index corpus
+        test test-models lint format check eval clean reset scrape verify build fixture index \
+        fetch-index fresh-clone-check corpus
 
 help: ## List the commands
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -75,6 +76,12 @@ fixture: ## 20 issue pairs of passages for the other slices: data/fixtures/passa
 
 index: ## Embed passages (cached .npy vectors) and upsert dense + BM25 into Qdrant
 	uv run python scripts/jo_index.py
+
+fetch-index: ## Fetch corpus release (INDEX_RELEASE=h4.2-corpus-layout) or Qdrant tarball (INDEX_URL=...)
+	uv run python scripts/fetch_index.py
+
+fresh-clone-check: ## Reproducibility check in a clean /tmp clone (use FRESH_ARGS="..." for flags)
+	@scripts/fresh_clone_check.sh $(FRESH_ARGS)
 
 corpus: scrape build index ## Scrape, build passages, and index into Qdrant
 
