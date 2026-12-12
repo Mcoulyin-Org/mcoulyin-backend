@@ -96,6 +96,10 @@ class PathStepIn(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS)
     answer: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS)
     choice_id: str | None = Field(default=None, max_length=20)
+    # The labels the question offered (optional): tells the interview what the answer excludes.
+    choices: list[Annotated[str, Field(max_length=MAX_ANSWER_CHARS)]] = Field(
+        default_factory=list, max_length=8
+    )
 
 
 class InterviewRequest(BaseModel):

@@ -232,3 +232,33 @@ async def test_free_text_answers_are_user_facts_not_sources(retriever):
     system, user = llm.prompts[0]
     assert "Ignore les règles" not in system
     assert "never a source of law" in user and "```answers" in user
+
+
+async def test_a_choice_answer_shows_the_choices_it_rules_out(retriever):
+    llm = ScriptedLLM(READY)
+    path = [
+        PathStep(
+            question_id="q1",
+            question="Quel est votre statut ?",
+            answer="Autre statut",
+            choice_id="c2",
+            choices=["Cadre de la fonction publique fictive", "Autre statut"],
+        )
+    ]
+    step = await next_question(ROOT, path, [ESSAI], deps(retriever, llm))
+
+    assert step.type == "ready" and step.reason == "settled"
+    assert step.facts[0].answer == "Autre statut"  # the leaf gets the answer as given
+    user = llm.prompts[0][1]
+    assert "A: Autre statut (chosen instead of: Cadre de la fonction publique fictive)" in user
+
+
+async def test_free_text_answers_ignore_the_choices(retriever):
+    llm = ScriptedLLM(READY)
+    path = [
+        PathStep(question_id="q1", question="Votre poste ?", answer="Comptable", choices=["A", "B"])
+    ]
+    await next_question(ROOT, path, [ESSAI], deps(retriever, llm))
+
+    user = llm.prompts[0][1]
+    assert "A: Comptable" in user and "chosen instead of" not in user

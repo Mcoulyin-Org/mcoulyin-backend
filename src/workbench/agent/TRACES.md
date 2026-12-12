@@ -161,12 +161,15 @@ Request:
 
 ```json
 {"root": {"kind": "question" | "brief" | "finding", "text": "…", "finding": {…} | null},
- "path": [{"question_id": "q1", "question": "…", "answer": "…", "choice_id": "c1" | null}],
+ "path": [{"question_id": "q1", "question": "…", "answer": "…", "choice_id": "c1" | null,
+           "choices": ["…", "…"]}],
  "passages": ["f2025090.dex-25-9002.art3.0"]}
 ```
 
 `finding` is required for (and only for) a `finding` root: the finding object of a check report
-(`answer.detail.findings[i]` above). Limits: `root.text` 4 000 characters, `path` 6 steps, each
+(`answer.detail.findings[i]` above). `choices` (optional, up to 8 labels) are the labels the
+question offered: the prompt then shows a picked answer with the ones it ruled out, so "Autre"
+settles the cases it excludes. Limits: `root.text` 4 000 characters, `path` 6 steps, each
 question and answer 500 characters, `passages` 40 valid passage IDs. A bad request is a 422.
 
 Response, one of:
