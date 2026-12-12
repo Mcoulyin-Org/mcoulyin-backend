@@ -28,6 +28,7 @@ from workbench.llm.prompts import (
     build_check_prompt,
     build_classify_prompt,
     build_requirements_prompt,
+    facts_note,
 )
 from workbench.retrieval.passages import PassageFilter, PassageHit
 
@@ -125,26 +126,45 @@ class Refuse(Exception):
 
 
 async def check_document(
-    task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps: AgentDeps,
+    *,
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
+    """``facts``: (question, answer) pairs the user gave along a scenario tree path, added to
+    the instruction the prompts see; never cited. ``pinned``: passage IDs the tree already
+    relied on, put first among the rules."""
     trace.model = deps.model
     try:
-        return await _check(task, trace, base_dir, deps)
+        return await _check(task, trace, base_dir, deps, facts=facts, pinned=pinned)
     except Refuse as stop:
         trace.outcome = stop.outcome  # type: ignore[assignment]
         return AnswerRecord.refusal(task.id, TEXT[trace.language][stop.key])
 
 
-async def _check(task: Task, trace: Trace, base_dir: Path | None, deps: AgentDeps) -> AnswerRecord:
+async def _check(
+    task: Task,
+    trace: Trace,
+    base_dir: Path | None,
+    deps: AgentDeps,
+    *,
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
+) -> AnswerRecord:
     budget = Budget(trace, MAX_LLM_CALLS)
     clauses, cut = await _read(task, base_dir, deps, trace)
     if not any(ch.isalpha() for ch in task.instruction or ""):  # answer in the document's language
         trace.language = script_language(" ".join(c.text for c in clauses))
     language = trace.language
     words = TEXT[language]
-    instruction = task.instruction or words["instruction"]
+    asked = task.instruction or words["instruction"]
+    instruction = "\n\n".join(t for t in (asked, facts_note(facts)) if t)
     doc_type, queries = await _classify(deps, budget, instruction, clauses, trace)
-    passages = await retrieve_rules(deps, [instruction, *queries, *_clause_queries(clauses)], trace)
+    passages = await retrieve_rules(deps, [asked, *queries, *_clause_queries(clauses)], trace)
+    passages = await with_pinned(deps, pinned, passages, get_settings().check_max_passages, trace)
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
@@ -399,6 +419,26 @@ async def retrieve_with_governing(
         top_n=GOVERNING_TOP_N,
     )
     return passages + [p for p in more if p.text_key not in dropped]
+
+
+async def with_pinned(
+    deps: AgentDeps, pinned: Sequence[str], passages: list[Passage], limit: int, trace: Trace
+) -> list[Passage]:
+    """The request's passages (a scenario tree leaf: what its questions relied on) first, then
+    the search's, ``limit`` in all. IDs not in the index are left out. Without any, the
+    passages and the trace are unchanged."""
+    if not pinned:
+        return passages
+    found = list((await deps.retriever.get(pinned)).values())[:limit]
+    ids = {p.passage_id for p in found}
+    merged = (found + [p for p in passages if p.passage_id not in ids])[:limit]
+    trace.add(
+        "search",
+        f"Pinned {len(found)} passage(s) from the request",
+        detail={"pinned": [p.passage_id for p in found]},
+        passages=[p.passage_id for p in merged],
+    )
+    return merged
 
 
 def _clause_queries(clauses: list[Clause]) -> list[str]:

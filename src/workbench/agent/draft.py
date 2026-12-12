@@ -23,6 +23,7 @@ from workbench.agent.check import (
     check_requirements,
     list_requirements,
     retrieve_with_governing,
+    with_pinned,
 )
 from workbench.agent.deps import AgentDeps
 from workbench.agent.document import split_clauses
@@ -44,6 +45,7 @@ from workbench.llm.prompts import (
     build_draft_prompt,
     build_revise_prompt,
     build_scope_prompt,
+    facts_note,
 )
 
 MAX_LLM_CALLS = 15
@@ -95,10 +97,15 @@ async def draft_document(
     deps: AgentDeps,
     *,
     history: Sequence[_HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
+    """``facts``: (question, answer) pairs the user gave along a scenario tree path, merged
+    with the brief's own (never listed as missing, never cited). ``pinned``: passage IDs the
+    tree already relied on, put first among the rules."""
     trace.model = deps.model
     try:
-        return await _draft(task, trace, deps, history=history)
+        return await _draft(task, trace, deps, history=history, facts=facts, pinned=pinned)
     except Refuse as stop:
         trace.outcome = stop.outcome  # type: ignore[assignment]
         return AnswerRecord.refusal(task.id, TEXT[trace.language][stop.key])
@@ -110,6 +117,8 @@ async def _draft(
     deps: AgentDeps,
     *,
     history: Sequence[_HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
     language = trace.language
     words = TEXT[language]
@@ -121,8 +130,12 @@ async def _draft(
     )
     instruction = task.instruction or words["instruction"]
     budget = Budget(trace, MAX_LLM_CALLS)
+    searched = brief  # the brief's own words search; the facts only inform the prompts
+    if note := facts_note(facts):
+        brief = f"{brief}\n\n{note}".strip()
 
     doc_type, template, missing, queries = await _plan(deps, budget, brief, instruction)
+    missing = [m for m in missing if not _answered(m, facts)]
     topics = search_topics(template, language)
     sections = [f"{s} {template.name[language]}" for s in template.sections[language]]
 
@@ -130,8 +143,9 @@ async def _draft(
         return await _in_scope(deps, budget, brief, instruction, doc_type, found, trace)
 
     passages = await _rules(
-        deps, [brief.strip() or instruction, *queries, *topics], sections, trace, scope
+        deps, [searched.strip() or instruction, *queries, *topics], sections, trace, scope
     )
+    passages = await with_pinned(deps, pinned, passages, get_settings().draft_max_passages, trace)
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
@@ -277,6 +291,24 @@ async def _in_scope(
         duration_ms=_ms(started),
     )
     return kept
+
+
+def _answered(missing: str, facts: Sequence[tuple[str, str]]) -> bool:
+    """Whether a fact the plan lists as missing is one the user already answered: its words
+    are all in an answered question, or the other way round ("salaire" / "Quel salaire ?")."""
+    want = _words(missing)
+    for question, answer in facts:
+        asked = _words(question)
+        if answer.strip() and want and asked and (want <= asked or asked <= want):
+            return True
+    return False
+
+
+_WORD = re.compile(r"\w{3,}")
+
+
+def _words(text: str) -> set[str]:
+    return {w.casefold() for w in _WORD.findall(text)}
 
 
 def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:

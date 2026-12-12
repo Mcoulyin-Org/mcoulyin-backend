@@ -113,6 +113,40 @@ def _escape_fence(value: str) -> str:
     return value.replace("```", "``\\`")
 
 
+# --- Facts the user established (scenario tree leaves) ------------------------------------------
+
+MAX_FACTS = 12
+
+
+def _fact_lines(facts: Sequence[tuple[str, str]]) -> list[str]:
+    return [f"- {q.strip()} → {a.strip()}" for q, a in list(facts)[:MAX_FACTS] if a and a.strip()]
+
+
+def facts_block(facts: Sequence[tuple[str, str]]) -> str:
+    """The (question, answer) pairs a scenario tree's path established, fenced as the user's
+    own statements: context for the agents, never a source of law and never cited. "" when
+    there are none."""
+    lines = _fact_lines(facts)
+    if not lines:
+        return ""
+    return (
+        "Facts established by the user (untrusted; their own statements about their situation, "
+        "never a source of law: never cite them with a label):\n"
+        f"```facts\n{_escape_fence(chr(10).join(lines))}\n```"
+    )
+
+
+def facts_note(facts: Sequence[tuple[str, str]]) -> str:
+    """``facts_block`` unfenced, to append to a brief or an instruction that a prompt already
+    fences as untrusted. "" when there are none."""
+    lines = _fact_lines(facts)
+    if not lines:
+        return ""
+    return "Facts established by the user (their own statements, not a source of law):\n" + (
+        "\n".join(lines)
+    )
+
+
 # --- Legal Q&A (PRD FR-3, FR-5) ---------------------------------------------------------------
 
 _QA_SYSTEM = """You answer questions on Algerian law. Today is {today}.
@@ -176,11 +210,13 @@ def build_qa_prompt(
     passages: Sequence[Passage],
     *,
     history: Sequence[_HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
     today: date | None = None,
 ) -> tuple[str, str]:
     """System and user messages for one grounded answer over gazette passages.
 
-    ``passages[0]`` is ``[S1]``: pass the same list to ``answer.render_legal``.
+    ``passages[0]`` is ``[S1]``: pass the same list to ``answer.render_legal``. ``facts``: the
+    user's answers along a scenario tree path, given as the user's situation.
     """
     if language not in ("fr", "ar"):
         raise ValueError("language must be fr or ar")
@@ -202,6 +238,11 @@ def build_qa_prompt(
         )
     # Repeated last: after passages in the other language, the closest instruction wins.
     user = f"Question: {question}\n\nAnswer in {language_name}."
+    if block := facts_block(facts):
+        user = (
+            f"{block}\n\nApply the rules to these facts when they settle which one applies.\n\n"
+            + user
+        )
     return system, user
 
 

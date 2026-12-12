@@ -211,6 +211,17 @@ class _HistoryMessage(Protocol):
     content: str
 
 
+MAX_REWRITE_FACT_CHARS = 300
+
+
+def with_facts(question: str, facts: Sequence[tuple[str, str]]) -> str:
+    """The question with the user's answers appended, for the search rewrite only."""
+    answers = "; ".join(f"{q.strip()} {a.strip()}" for q, a in facts if a.strip())
+    if not answers:
+        return question
+    return f"{question} ({answers[:MAX_REWRITE_FACT_CHARS]})"
+
+
 async def _rewrite(
     deps: AgentDeps,
     question: str,
@@ -259,12 +270,17 @@ async def _search(
     trace: Trace,
     articles: tuple[str, ...] = (),
     carried: Sequence[Passage] = (),
+    requested: Sequence[Passage] = (),
 ) -> list[Passage]:
     started = time.perf_counter()
     pinned: list[Passage] = []
     if where and articles:  # a named text and a named article: fetch it, don't search for it
         pinned = await _named_articles(deps, where.text_keys, articles, trace.language)
+    fetched = len(pinned)
     named = {p.passage_id for p in pinned}
+    asked = [p for p in requested if p.passage_id not in named]
+    pinned += asked  # the request's own (a scenario tree leaf): what its questions relied on
+    named |= {p.passage_id for p in asked}
     kept = [p for p in carried if p.passage_id not in named]
     pinned += kept  # what the previous answer cited: the follow-up is most likely about it
     fused = await deps.retriever.search(question, arms=arms, where=where)
@@ -278,8 +294,10 @@ async def _search(
     ]
     passages += rescued
     scope = f" in {', '.join(where.text_keys)} and its amendments" if where else ""
-    if len(pinned) > len(kept):
+    if fetched:
         scope += f", art. {', '.join(articles)} fetched"
+    if asked:
+        scope += f", {len(asked)} passage(s) from the request pinned"
     if kept:
         scope += f", {len(kept)} passage(s) of the previous answer kept"
     trace.add(
@@ -470,8 +488,14 @@ async def answer_question(
     deps: AgentDeps,
     *,
     history: Sequence[_HistoryMessage] = (),
+    facts: Sequence[tuple[str, str]] = (),
+    pinned: Sequence[str] = (),
 ) -> AnswerRecord:
-    """Answer one question task within the round and call budgets."""
+    """Answer one question task within the round and call budgets.
+
+    ``facts``: (question, answer) pairs the user gave along a scenario tree path, shown to the
+    model as their situation and added to the rewrite; never cited. ``pinned``: passage IDs
+    the tree already relied on, kept first in every round."""
     question = " ".join(t for t in (task.question, task.instruction) if t)
     language = trace.language
     trace.model = deps.model
@@ -484,13 +508,14 @@ async def answer_question(
         (m.content.strip() for m in reversed(history) if m.role == "user" and m.content.strip()),
         None,
     )
-    rewrite = await _rewrite(deps, question, trace, budget, previous=previous)
+    rewrite = await _rewrite(deps, with_facts(question, facts), trace, budget, previous=previous)
     arms = _arms(rewrite, question)
     keys = named_texts(" ".join([question, *(t for t, _ in arms)]))
     articles = named_articles(question)
     if not articles and history and rewrite is not None:
         articles = named_articles(rewrite.query)
     carried = await _carried(deps, history, language) if history else []
+    requested = list((await deps.retriever.get(pinned)).values()) if pinned else []
     scopes: list[PassageFilter | None] = (
         [PassageFilter(text_keys=keys, amending=True)] if keys else []
     )
@@ -498,13 +523,15 @@ async def answer_question(
 
     reason = NOT_FOUND_REASON[language]
     for round_no, where in enumerate(scopes[:MAX_ROUNDS], start=1):
-        passages = await _search(deps, question, arms, where, round_no, trace, articles, carried)
+        passages = await _search(
+            deps, question, arms, where, round_no, trace, articles, carried, requested
+        )
         if not passages:
             continue  # nothing in that scope: widen without spending a call
         if budget.left <= 0:
             break
         twins = await deps.retriever.twins(passages)
-        system, user = build_qa_prompt(question, language, passages, history=history)
+        system, user = build_qa_prompt(question, language, passages, history=history, facts=facts)
         started = time.perf_counter()
         result = await budget.call(deps.generator, system, user)
         if not result.ok:
