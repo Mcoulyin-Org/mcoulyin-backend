@@ -28,6 +28,7 @@ from workbench.errors import IngestError, install_error_handlers
 from workbench.ingest import errors as ingest_errors
 from workbench.ingest import pipeline as ingest_pipeline
 from workbench.ingest.models import DocumentInfo as IngestDocumentInfo
+from workbench.interview_cache import InterviewCache
 from workbench.llm.client import GenerationResult, GenerationUsage, OpenRouterClient
 from workbench.llm.providers import (
     ProviderChain,
@@ -332,6 +333,7 @@ class ApplicationState:
     generator: GenerationService = field(default_factory=FakeGenerationService)
     rewriter: QueryRewriter | None = None  # the optional first LLM call (query-rewrite)
     answer_cache: AnswerCache | None = None
+    interview_cache: InterviewCache | None = None
     conversations: ConversationStore = field(default_factory=ConversationStore)
     rate_limiter: SlidingWindowRateLimiter | None = None
     quota: DailyQuota | None = None
@@ -341,6 +343,10 @@ class ApplicationState:
     def __post_init__(self) -> None:
         if self.answer_cache is None:
             self.answer_cache = AnswerCache(self.settings.answer_cache_size)
+        if self.interview_cache is None:
+            self.interview_cache = InterviewCache(
+                self.settings.interview_cache_size, self.settings.interview_cache_ttl_s
+            )
         if self.rate_limiter is None:
             self.rate_limiter = SlidingWindowRateLimiter(
                 self.settings.chat_rate_limit_requests,

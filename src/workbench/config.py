@@ -126,6 +126,10 @@ class Settings(BaseSettings):
     llm_sole_slot_cooldown_s: int = Field(default=5, ge=0)
     # Answers to a first message (no history) are reused for the same question and corpus
     answer_cache_size: int = Field(default=512, ge=0)
+    # Scenario tree steps reused for the same root and path: going back costs no call (0: off)
+    interview_cache_size: int = Field(default=1024, ge=0)
+    # An hour: a tree is explored in one sitting, and a rebuilt index is never served for long
+    interview_cache_ttl_s: int = Field(default=3600, gt=0)
     api_key: str | None = None  # Bearer token for every user route: tasks, chat, feedback
     admin_api_key: str | None = None
     qdrant_url: str = "http://qdrant:6333"

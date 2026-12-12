@@ -113,7 +113,7 @@ async def next_question(
     trace: Trace | None = None,
 ) -> InterviewStep:
     """The next question on ``path``, or ``ready``. Never raises: a failure is ``ready``."""
-    language = script_language(_request(root))
+    language = script_language(request_text(root))
     deps = deps or configured()
     trace = trace or Trace(
         task_id="interview",
@@ -160,7 +160,7 @@ async def _next(
     while budget.left > 0 and dropped < 2:  # a dropped question is retried once
         started = time.perf_counter()
         system, user = build_interview_prompt(
-            root.kind, _request(root), answers, language, passages, hints=hints
+            root.kind, request_text(root), answers, language, passages, hints=hints
         )
         result = await budget.call(deps.generator, system, user)
         if not result.ok:
@@ -212,7 +212,7 @@ async def _first_search(
     root: InterviewRoot, deps: AgentDeps, budget: Budget, trace: Trace, language: Language
 ) -> tuple[list[Passage], list[str]]:
     """The passages the tree works with, and for a brief the facts its plan found missing."""
-    text = _request(root)
+    text = request_text(root)
     if root.kind == "brief":
         plan = await plan_brief(root.text, DRAFT_TEXT[language]["instruction"], deps, budget)
         arms = [(q, None) for q in plan.queries]
@@ -269,7 +269,7 @@ def _question(
     )
 
 
-def _request(root: InterviewRoot) -> str:
+def request_text(root: InterviewRoot) -> str:
     """The root as the prompt shows it: a finding adds its rule and issue to the text."""
     if root.kind != "finding" or not root.finding:
         return root.text

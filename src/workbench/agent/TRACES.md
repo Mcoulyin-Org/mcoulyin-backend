@@ -142,3 +142,57 @@ Steps: `plan` (brief) → `search` → `plan` (scope) → [`search` (in the gove
 | `doc_type` | The document drafted |
 
 `AnswerRecord.answer` is `document` + the notes + the facts to complete, as one Markdown text.
+
+## Interview (scenario tree, `POST /api/v1/interview/next`)
+
+Not a task: the web UI's scenario tree asks, one question at a time, the facts that change which
+rule applies, then runs the leaf with `solve(task, facts=…, passages=…)`. The back-end is
+stateless: the UI keeps the tree and sends the root, the path from the root and the passages of
+the previous step on every call (`agent/interview.py`, `api/interview.py`).
+
+Request:
+
+```json
+{"root": {"kind": "question" | "brief" | "finding", "text": "…", "finding": {…} | null},
+ "path": [{"question_id": "q1", "question": "…", "answer": "…", "choice_id": "c1" | null}],
+ "passages": ["f2025090.dex-25-9002.art3.0"]}
+```
+
+`finding` is required for (and only for) a `finding` root: the finding object of a check report
+(`answer.detail.findings[i]` above). Limits: `root.text` 4 000 characters, `path` 6 steps, each
+question and answer 500 characters, `passages` 40 valid passage IDs. A bad request is a 422.
+
+Response, one of:
+
+```json
+{"type": "question",
+ "question": {"id": "q2", "text": "…", "choices": [{"id": "c1", "label": "…"}],
+              "free_text": true, "why": "… (Loi n° 25-9001, art. 12 bis)",
+              "citations": [{"text": "Loi n° 25-9001", "article": "12 bis"}],
+              "passages": ["f2025090.loi-25-9001.art12bis.0"]},
+ "passages": ["…"]}
+
+{"type": "ready", "facts": [{"question": "…", "answer": "…"}], "passages": ["…"],
+ "reason": "settled" | "depth" | "ungrounded" | "no_passages" | "unavailable" | "error"}
+```
+
+| Field | What |
+|---|---|
+| `question.text`, `choices` | In the root's language. 2 to 4 short choices, or none with `free_text: true` |
+| `question.why` | The rule that makes the fact matter, with references rendered from passage metadata. A question whose `why` cites no valid passage is never sent: it is dropped and asked again once, then the step is `ready` with `ungrounded` |
+| `question.citations`, `question.passages` | What `why` cites, same shapes as `AnswerRecord` |
+| `passages` | The passages the tree works with: send them back on the next call (and to the leaf's `solve`) |
+| `facts` | The path's answers, oldest first: the leaf's `facts` |
+| `reason` | Why `ready`: `settled` (the model says the facts settle the rule), `depth` (6 answers, no call made), `ungrounded`, `no_passages` (the first search found nothing), `unavailable` (no LLM or it failed), `error` |
+
+Cost: the first node searches once (the Q&A rewrite and search for a question, the brief plan and
+its queries for a brief, the finding's passages and its rule for a finding) and costs 2 calls;
+every later node reuses the passages and costs 1, plus 1 for a dropped reply or a new search when
+the answers move to a subject no passage covers (cap 3). The user's answers are put in the prompt
+as their own statements, never among the passages, so they are never cited.
+
+Cache: a `question`, `settled` or `depth` step is kept in memory, keyed on the root's text (a
+finding's rule and issue included) and kind, the path's `(question_id, answer)` pairs, the
+language and the corpus version (passage collection and model). The same root and path then cost
+no call. Failures and fallbacks are never cached. Size and TTL: `INTERVIEW_CACHE_SIZE` (1024, 0
+turns it off) and `INTERVIEW_CACHE_TTL_S` (3600).
