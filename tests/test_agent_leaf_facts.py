@@ -72,8 +72,8 @@ async def test_a_check_leaf_gets_the_facts_in_its_instruction_and_its_passages_f
     assert not record.refused
     assert all(FACT_LINE in user for _, user in llm.prompts)  # classify, checklist, check
     kinds = [s.kind for s in trace.steps]
-    assert kinds == ["read", "plan", "search", "search", "plan", "check", "answer"]
-    pinned = trace.steps[3]
+    assert kinds == ["read", "plan", "search", "search", "search", "plan", "check", "answer"]
+    pinned = trace.steps[4]
     assert pinned.title == "Pinned 1 passage(s) from the request"
     assert pinned.detail["pinned"] == [ART20.passage_id]
     assert pinned.passages[0] == ART20.passage_id
@@ -87,7 +87,8 @@ async def test_a_check_without_facts_is_unchanged(retriever):
     )
 
     assert not any("Facts established" in user for _, user in llm.prompts)
-    assert [s.kind for s in trace.steps] == ["read", "plan", "search", "plan", "check", "answer"]
+    kinds = [s.kind for s in trace.steps]
+    assert kinds == ["read", "plan", "search", "search", "plan", "check", "answer"]
 
 
 def clean_draft_llm():
