@@ -12,6 +12,7 @@ passages do not state.
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -121,7 +122,7 @@ async def _draft(
     instruction = task.instruction or words["instruction"]
     budget = Budget(trace, MAX_LLM_CALLS)
 
-    doc_type, template, missing, queries = await _plan(deps, budget, brief, instruction, trace)
+    doc_type, template, missing, queries = await _plan(deps, budget, brief, instruction)
     topics = search_topics(template, language)
     sections = [f"{s} {template.name[language]}" for s in template.sections[language]]
 
@@ -300,11 +301,26 @@ def _strings(value: object, limit: int, size: int = 300) -> list[str]:
     return out[:limit]
 
 
-async def _plan(
-    deps: AgentDeps, budget: Budget, brief: str, instruction: str, trace: Trace
-) -> tuple[str, Template, list[str], list[str]]:
-    """Document type, its template, the facts the brief lacks, and search queries (FR-7
-    step 1)."""
+@dataclass(frozen=True)
+class BriefPlan:
+    """What the plan step reads in a brief (FR-7 step 1). ``error`` is set when the call failed
+    or its reply was not a JSON object: every other field is then empty."""
+
+    doc_type: str
+    template: Template
+    parties: list[str]
+    facts: list[str]
+    missing: list[str]
+    queries: list[str]
+    error: str | None = None
+
+
+async def plan_brief(brief: str, instruction: str, deps: AgentDeps, budget: Budget) -> BriefPlan:
+    """Document type, its template, the parties, the facts the brief gives and those it lacks,
+    and search queries: one LLM call, added to the trace as a ``plan`` step. The draft pipeline
+    starts with it; the scenario tree's interview calls it alone, to ask for the ``missing``
+    facts."""
+    trace = budget.trace
     started = time.perf_counter()
     system, user = build_brief_prompt(
         brief, instruction, language=trace.language, templates=choices()
@@ -312,28 +328,42 @@ async def _plan(
     result = await budget.call(deps.generator, system, user)
     data = json_object(result.text) if result.ok else None
     doc_type = str((data or {}).get("doc_type") or "").strip()[:120]
-    missing = _strings((data or {}).get("missing"), 15, 200)
-    queries = _strings((data or {}).get("queries"), MAX_QUERIES)
-    template = pick((data or {}).get("template"), doc_type, brief)
+    plan = BriefPlan(
+        doc_type=doc_type,
+        template=pick((data or {}).get("template"), doc_type, brief),
+        parties=_strings((data or {}).get("parties"), 10, 100),
+        facts=_strings((data or {}).get("facts"), 20, 200),
+        missing=_strings((data or {}).get("missing"), 15, 200),
+        queries=_strings((data or {}).get("queries"), MAX_QUERIES),
+        error=None if data else (result.error or "invalid_reply"),
+    )
     trace.add(
         "plan",
-        f"Plan: {doc_type or 'unknown type'} ({template.key}), {len(missing)} missing fact(s), "
-        f"{len(queries)} search queries"
+        f"Plan: {doc_type or 'unknown type'} ({plan.template.key}), "
+        f"{len(plan.missing)} missing fact(s), {len(plan.queries)} search queries"
         + ("" if data else f" (failed: {result.error or 'invalid reply'})"),
         detail={
             "doc_type": doc_type,
-            "parties": _strings((data or {}).get("parties"), 10, 100),
-            "facts": _strings((data or {}).get("facts"), 20, 200),
-            "missing": missing,
-            "queries": queries,
-            "error": None if data else (result.error or "invalid_reply"),
+            "parties": plan.parties,
+            "facts": plan.facts,
+            "missing": plan.missing,
+            "queries": plan.queries,
+            "error": plan.error,
         },
         llm_calls=result.usage.llm_calls,
         duration_ms=_ms(started),
     )
-    if not result.ok and result.error in ("not_configured", "providers_exhausted"):
+    return plan
+
+
+async def _plan(
+    deps: AgentDeps, budget: Budget, brief: str, instruction: str
+) -> tuple[str, Template, list[str], list[str]]:
+    """``plan_brief``, refused when no provider could answer."""
+    plan = await plan_brief(brief, instruction, deps, budget)
+    if plan.error in ("not_configured", "providers_exhausted"):
         raise Refuse("unavailable", "fallback")
-    return doc_type, template, missing, queries
+    return plan.doc_type, plan.template, plan.missing, plan.queries
 
 
 async def _write(

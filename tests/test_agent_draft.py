@@ -310,3 +310,35 @@ async def test_an_unjudged_rule_the_draft_does_not_cite_is_revised(retriever):
         "Rule not cited in the draft: Le registre du personnel est conservé 10 ans."
     ]
     assert "**Article 5 — Registre.**" in record.answer
+
+
+async def test_the_brief_plan_runs_on_its_own_in_one_call(retriever):
+    from workbench.agent.budget import Budget
+    from workbench.agent.draft import plan_brief
+    from workbench.legal.models import Trace
+
+    trace = Trace(task_id="b01", task_kind="brief", language="fr", model="fake/model")
+    llm = ScriptedLLM(PLAN)
+    plan = await plan_brief(BRIEF.brief, BRIEF.instruction, deps(retriever, llm), Budget(trace, 1))
+
+    assert len(llm.prompts) == 1
+    assert plan.error is None
+    assert plan.doc_type == "contrat de travail à durée déterminée"
+    assert plan.parties == ["employeur", "salarié"]
+    assert plan.facts == ["durée de 30 mois", "poste de cadre comptable"]
+    assert plan.missing == ["nom de l'employeur", "date de début", "salaire"]
+    assert len(plan.queries) == len(json.loads(CLASSIFY)["queries"])
+    assert [s.kind for s in trace.steps] == ["plan"] and trace.steps[0].llm_calls == 1
+
+
+async def test_a_failed_brief_plan_says_why_and_lists_nothing(retriever):
+    from workbench.agent.budget import Budget
+    from workbench.agent.draft import plan_brief
+    from workbench.legal.models import Trace
+
+    trace = Trace(task_id="b01", task_kind="brief", language="fr", model="fake/model")
+    llm = ScriptedLLM("not json")
+    plan = await plan_brief(BRIEF.brief, BRIEF.instruction, deps(retriever, llm), Budget(trace, 1))
+
+    assert plan.error == "invalid_reply"
+    assert plan.missing == [] and plan.queries == [] and plan.template.key == "generic"
