@@ -143,11 +143,13 @@ async def test_planted_defects_are_found_with_articles_quotes_and_fixes(retrieve
     ]
     assert record.passages == [DEX3.passage_id, ART12BIS.passage_id, ARRETE.passage_id]
     kinds = [s.kind for s in trace.steps]
-    assert kinds == ["read", "plan", "search", "plan", "check", "verify", "answer"]
+    # the rules, then the rest of the governing text's (the text most passages come from)
+    assert kinds == ["read", "plan", "search", "search", "plan", "check", "verify", "answer"]
+    assert trace.steps[3].detail["filter"] == ["loi-25-9001"]
     assert trace.llm_calls == 4 and trace.outcome == "answered"
-    checklist = trace.steps[3].detail["requirements"]
+    checklist = trace.steps[4].detail["requirements"]
     assert [r["id"] for r in checklist] == [1, 2, 3, 4]  # the one citing S99 was dropped
-    rejected = trace.steps[5].detail["dropped_requirements"]
+    rejected = trace.steps[6].detail["dropped_requirements"]
 
     report = trace.steps[-1]  # what the UI shows: the verified findings, joined
     assert report.title == "Report: 3 issue(s), 0 requirement(s) met"
@@ -167,7 +169,7 @@ async def test_a_quote_not_in_the_document_is_not_shown(retriever):
     llm = ScriptedLLM(CLASSIFY, requirements, DEFECTS, verdict(True, True, True, True))
     record, trace = await solve(TASK, base_dir=FILES_DIR, deps=deps(retriever, llm))
     assert "licencié à tout moment" not in record.answer
-    findings = trace.steps[4].detail["findings"]
+    findings = trace.steps[5].detail["findings"]
     assert findings[2]["clause"] == "C5" and findings[2]["quote"] == ""
 
 
@@ -280,7 +282,7 @@ async def test_a_party_duty_judged_missing_is_not_a_finding(retriever):
     assert "[MANQUANT]" not in record.answer and "registre du personnel" not in record.answer
     check = next(s for s in trace.steps if s.kind == "check")
     assert check.detail["duties_not_missing"] == [4]
-    assert trace.steps[3].detail["requirements"][3]["kind"] == "duty"
+    assert trace.steps[4].detail["requirements"][3]["kind"] == "duty"
 
 
 async def test_an_arabic_instruction_gets_an_arabic_report(retriever):
