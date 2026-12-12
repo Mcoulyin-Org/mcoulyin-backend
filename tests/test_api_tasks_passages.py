@@ -63,9 +63,20 @@ def solved(monkeypatch: pytest.MonkeyPatch) -> list:
     """Replace solve: two steps through on_step, then an answer; records each call."""
     calls = []
 
-    async def fake_solve(task, *, base_dir=None, deps=None, on_step=None, history=()):
+    async def fake_solve(
+        task, *, base_dir=None, deps=None, on_step=None, history=(), facts=(), passages=()
+    ):
         document = (base_dir / task.document).read_bytes() if task.document else None
-        calls.append({"task": task, "document": document, "base_dir": base_dir, "history": history})
+        calls.append(
+            {
+                "task": task,
+                "document": document,
+                "base_dir": base_dir,
+                "history": history,
+                "facts": facts,
+                "passages": passages,
+            }
+        )
         trace = Trace(task_id=task.id, task_kind=task.kind, language="fr", model="fake/model")
         for kind, title in (("search", "Search round 1"), ("answer", "Answer citing 1 article")):
             step = trace.add(kind, title, passages=[SPLIT])
@@ -305,3 +316,60 @@ def test_document_upload_forwards_history(client, solved) -> None:
         "/api/v1/tasks/document", files=files, data={"history": "not json"}, headers=AUTH
     )
     assert bad.status_code == 422
+
+
+FACTS = [{"question": "Le salarié fictif est-il cadre ?", "answer": "Oui"}]
+
+
+def test_facts_and_passages_are_forwarded_to_solve(client, solved) -> None:
+    ok = client.post(
+        "/api/v1/tasks",
+        json={"question": "Durée de l'essai ?", "facts": FACTS, "passages": [SPLIT]},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    assert [(f.question, f.answer) for f in solved[0]["facts"]] == [
+        ("Le salarié fictif est-il cadre ?", "Oui")
+    ]
+    assert list(solved[0]["passages"]) == [SPLIT]
+
+
+def test_old_clients_send_neither_field(client, solved) -> None:
+    ok = client.post("/api/v1/tasks", json={"question": "Durée de l'essai ?"}, headers=AUTH)
+    assert ok.status_code == 200
+    assert not solved[0]["facts"] and not solved[0]["passages"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"facts": FACTS * 13},  # too many facts
+        {"facts": [{"question": "Cadre ?", "answer": "  "}]},  # empty answer
+        {"facts": [{"question": "Cadre ?", "answer": "x" * 501}]},  # answer too long
+        {"facts": [{"question": "Cadre ?", "answer": "Oui", "source": "S1"}]},  # unknown key
+        {"passages": ["not-a-passage-id"]},  # bad passage ID
+        {"passages": [SPLIT] * 41},  # too many passages
+    ],
+)
+def test_facts_and_passages_are_validated(client, solved, extra) -> None:
+    bad = client.post("/api/v1/tasks", json={"question": "Durée ?", **extra}, headers=AUTH)
+    assert bad.status_code == 422 and not solved
+
+
+def test_document_upload_forwards_facts_and_passages(client, solved) -> None:
+    files = {"file": ("contrat.txt", b"Article 1. Le contrat fictif.", "text/plain")}
+    ok = client.post(
+        "/api/v1/tasks/document",
+        files=files,
+        data={"facts": json.dumps(FACTS), "passages": json.dumps([SPLIT])},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    assert solved[0]["facts"][0].answer == "Oui" and list(solved[0]["passages"]) == [SPLIT]
+    for field, value in (
+        ("facts", "not json"),
+        ("facts", json.dumps([{"question": "q", "answer": ""}])),
+        ("passages", json.dumps(["bad id"])),
+    ):
+        bad = client.post("/api/v1/tasks/document", files=files, data={field: value}, headers=AUTH)
+        assert bad.status_code == 422, field
