@@ -142,6 +142,12 @@ def test_gold_match_ignores_the_space_before_a_percent_sign(answer):
     assert m.gold_match(answer, ["40%"])[0] is False
 
 
+@pytest.mark.parametrize("gold", ["رقم 04–181", "رقم 04—181", "رقم 04-181"])
+def test_gold_match_treats_every_dash_as_a_hyphen(gold):
+    assert m.gold_match("المرسوم التنفيذي رقم 04-181 المؤرخ", [gold]) == (True, [])
+    assert m.gold_match("المرسوم التنفيذي رقم 04-182", [gold])[0] is False
+
+
 def test_contractnli_per_class_and_factscore_length_penalty():
     prf = m.per_class_prf(
         ["satisfied", "contradicted", "missing", "contradicted"],
