@@ -20,6 +20,7 @@ CHECK_STEPS = [
     ("read", {"file", "clauses", "cut"}),
     ("plan", {"doc_type", "domain", "queries", "error"}),
     ("search", {"queries", "hits"}),
+    ("search", {"queries", "hits", "filter"}),
     ("plan", {"requirements", "error"}),
     ("check", {"findings", "not_judged", "duties_not_missing", "error"}),
     ("verify", {"dropped", "dropped_requirements", "error"}),
@@ -65,9 +66,9 @@ async def test_a_document_check_trace_has_the_documented_keys(retriever):
 
     assert_steps(trace, CHECK_STEPS)
     assert {"id", "title", "page"} == set(trace.steps[0].detail["clauses"][0])
-    assert all(set(r) == REQUIREMENT for r in trace.steps[3].detail["requirements"])
-    assert {r["kind"] for r in trace.steps[3].detail["requirements"]} <= {"content", "duty"}
-    assert all(set(f) == CHECKED for f in trace.steps[4].detail["findings"])
+    assert all(set(r) == REQUIREMENT for r in trace.steps[4].detail["requirements"])
+    assert {r["kind"] for r in trace.steps[4].detail["requirements"]} <= {"content", "duty"}
+    assert all(set(f) == CHECKED for f in trace.steps[5].detail["findings"])
     report = trace.steps[-1].detail["findings"]
     assert report and all(set(f) == REPORTED for f in report)
     assert all(f["clause"] is None or set(f["clause"]) == {"id", "title", "page"} for f in report)

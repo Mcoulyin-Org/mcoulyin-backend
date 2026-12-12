@@ -43,8 +43,18 @@ PER_QUERY_TOP_N = 5
 # The cap is the CHECK_MAX_PASSAGES setting (default 32).
 # A second round inside the governing text (as drafts do) retrieved more planted defects on
 # fixed queries (15/19 -> 18 at 20 + 12) but not end to end on P4's 8 documents (23/29 strict
-# either way, 2026-12-11): the smaller first round lost a second text's article. One round here.
-GOVERNING_TOP_N = 3
+# either way, 2026-12-11): the smaller first round lost a second text's article. So the first
+# round keeps its 32 and the governing round adds up to 8 more: a short article of the
+# governing text that no query ranks high (dex-25-170 art. 7, loi-22-18 art. 15) gets in.
+# That round keeps the hybrid order: reranking its ~15 queries again doubled the search time
+# (CPU cross-encoder), and inside one text the fused order ranked the short articles higher.
+# Replayed on the dev documents' queries: 25/29 defect articles retrieved -> 27/29 reranked,
+# 28/29 not; 28 + 8 lost loi-23-12 art. 75 again. Drafts keep the rerank (27/34 without, 29).
+CHECK_GOVERNING_PASSAGES = 8
+# Drafts' second round, inside the governing text: 3 left a short text's one-line articles out
+# (dex-25-170 art. 7 and 13 rank 4th-5th for their query); a hit of rank 4-5 only comes after
+# every query's top 3, so a large text's round is unchanged.
+GOVERNING_TOP_N = 5
 MAX_CLAUSE_QUERIES = 8  # each clause also searches by its own text, which bridges wording
 CLAUSE_QUERY_CHARS = 300
 MAX_PARTS_PER_HIT = 3  # a hit in a long annex brings its neighbours, not the whole annex
@@ -163,8 +173,17 @@ async def _check(
     asked = task.instruction or words["instruction"]
     instruction = "\n\n".join(t for t in (asked, facts_note(facts)) if t)
     doc_type, queries = await _classify(deps, budget, instruction, clauses, trace)
-    passages = await retrieve_rules(deps, [asked, *queries, *_clause_queries(clauses)], trace)
-    passages = await with_pinned(deps, pinned, passages, get_settings().check_max_passages, trace)
+    cap = get_settings().check_max_passages
+    total = cap + CHECK_GOVERNING_PASSAGES
+    passages = await retrieve_with_governing(
+        deps,
+        [asked, *queries, *_clause_queries(clauses)],
+        trace,
+        cap,
+        total,
+        rerank=False,
+    )
+    passages = await with_pinned(deps, pinned, passages, total, trace)
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
@@ -336,6 +355,7 @@ async def retrieve_rules(
     within: tuple[str, ...] = (),
     have: list[Passage] | None = None,
     top_n: int = PER_QUERY_TOP_N,
+    rerank: bool = True,
 ) -> list[Passage]:
     """The rules for a document or a brief: the hits of every query, taken in turns.
 
@@ -344,14 +364,18 @@ async def retrieve_rules(
     taken one per query in turn, and each brings at most ``MAX_PARTS_PER_HIT`` parts of its
     article (the hit and its neighbours), so no single query or long annex fills the context.
     ``within`` restricts the search to those texts and the texts amending them. Passages in
-    ``have`` are not taken again, and only the new ones are returned.
+    ``have`` are not taken again, and only the new ones are returned. ``rerank=False`` keeps
+    the hybrid search's order: no cross-encoder call (seconds per query on a CPU).
     """
     if limit is None:
         limit = get_settings().check_max_passages
     started = time.perf_counter()
     ordered = [*queries[1:], *queries[:1]] if len(queries) > 1 else list(queries)
     scope = {"where": PassageFilter(text_keys=within, amending=True)} if within else {}
-    per_query = [await deps.retriever.retrieve(q, top_n=top_n, **scope) for q in ordered]
+    if rerank:
+        per_query = [await deps.retriever.retrieve(q, top_n=top_n, **scope) for q in ordered]
+    else:
+        per_query = [(await deps.retriever.search(q, **scope))[:top_n] for q in ordered]
     hits: dict[str, PassageHit] = {}
     for rank in range(top_n):
         for found in per_query:
@@ -392,13 +416,14 @@ async def retrieve_with_governing(
     *,
     within_only: Sequence[str] = (),
     scope: Callable[[list[Passage]], Awaitable[list[Passage]]] | None = None,
+    rerank: bool = True,
 ) -> list[Passage]:
     """``first`` passages from every query, then the rest of ``limit`` from the same queries
     inside the text most of the citable ones come from (its amending texts included): the
     general queries find the governing text, its other articles hold the rules they missed.
     ``within_only`` queries search that second round only, after the others. ``scope`` keeps
-    the first round's passages whose text applies, before the governing text is picked. One
-    ``search`` step per round."""
+    the first round's passages whose text applies, before the governing text is picked.
+    ``rerank`` is the second round's (see ``retrieve_rules``). One ``search`` step per round."""
     passages = await retrieve_rules(deps, queries, trace, limit=min(first, limit))
     dropped: set[str] = set()
     if scope is not None and passages:
@@ -417,6 +442,7 @@ async def retrieve_with_governing(
         within=(governing,),
         have=passages,
         top_n=GOVERNING_TOP_N,
+        rerank=rerank,
     )
     return passages + [p for p in more if p.text_key not in dropped]
 

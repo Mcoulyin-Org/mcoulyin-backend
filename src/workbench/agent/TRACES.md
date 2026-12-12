@@ -72,14 +72,15 @@ step's.
 
 ## Document check (`kind: "document"`)
 
-Steps: `read` → `plan` (classify) → `search` → `plan` (checklist) → `check` (one per batch of
-requirements) → `verify` → **`answer`**.
+Steps: `read` → `plan` (classify) → `search` → [`search` (in the governing text)] → `plan`
+(checklist) → `check` (one per batch of requirements) → `verify` → **`answer`**.
 
 | Step | `detail` |
 |---|---|
 | `read` "Read d01_cdd.txt: 5 clause(s)[ (cut: too long)]" | `file`, `clauses` (`[{id: "C1", title, page}]`), `cut` |
 | `plan` "Classify: …" | `doc_type`, `domain`, `queries`, `error` |
 | `search` "Search the rules: …" | `queries`, `hits` |
+| `search` "Search in loi-23-12: …" | `queries`, `hits`, `filter`: as for drafting (below). Up to 8 more passages from the text most citable passages come from. Absent when the first search found no citable article |
 | `search` "Pinned N passage(s) from the request" | `pinned` (the passage IDs the request sent, a scenario tree leaf's `passages`, that are in the index). Put first among the rules; `step.passages` is the merged list. Only when the request sends passages |
 | `plan` "Checklist: N requirement(s)" | `requirements` (`[{id, text, kind, passages}]`; `kind` is `content`, a clause the document should hold, or `duty`, an act of a party outside the document), `error` |
 | `check` "Check N requirement(s): …" | `findings` (`[{requirement, status, clause, quote, issue, fix}]`, before the verifier; `clause` is the clause id or `null`), `not_judged` (requirement ids), `duties_not_missing` (ids of `duty` requirements the model called missing: dropped, a document can't lack a party's act), `error` |
