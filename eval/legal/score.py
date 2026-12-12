@@ -27,7 +27,9 @@ from eval.legal.judge import LegalJudge
 from eval.legal.perturb import flip_rate
 from eval.legal.schemas import (
     BriefLabel,
+    DefectLabel,
     DocLabel,
+    ObligationLabel,
     QALabel,
     load_brief_labels,
     load_doc_labels,
@@ -211,6 +213,13 @@ def _score_qa_item(
     return row
 
 
+def _accepted_keys(item: DefectLabel | ObligationLabel) -> set[tuple[str, str]]:
+    """The item's gold ``(text_key, article)`` key and its ``also`` alternatives."""
+    return {m.match_key(item.text_key, item.article)} | {
+        m.match_key(a.text_key, a.article) for a in item.also
+    }
+
+
 def _score_doc_item(
     label: DocLabel,
     record: AnswerRecord | None,
@@ -228,8 +237,7 @@ def _score_doc_item(
     known = set(passages) if passages else None
     integrity_ok, _ = m.passage_integrity(record, known)
     lang_ok = m.answer_language_match(record.answer, label.lang)
-    gold_keys = {m.match_key(d.text_key, d.article) for d in label.defects}
-    cit_m = m.citation_key_metrics(record.passages, gold_keys)
+    item_keys = [_accepted_keys(d) for d in label.defects]
     judge_out = (
         judge.judge_doc_defects(record.answer, label.defects)
         if (judge is not None and not record.refused and label.defects)
@@ -243,7 +251,7 @@ def _score_doc_item(
         "refused": record.refused,
         "integrity_ok": integrity_ok,
         "language_ok": lang_ok,
-        "citation_recall_key": cit_m["recall"],
+        "citation_recall_key": m.item_key_recall(record.passages, item_keys),
         "judge": judge_out,
         "passed": not record.refused and integrity_ok and lang_ok,
     }
@@ -268,8 +276,7 @@ def _score_brief_item(
     lang_ok = m.answer_language_match(record.answer, label.lang)
     hygiene = m.placeholder_hygiene(record.answer)
     sec_cov = m.section_coverage(record.answer, label.required_sections)
-    gold_keys = {m.match_key(o.text_key, o.article) for o in label.expected_obligations}
-    cit_m = m.citation_key_metrics(record.passages, gold_keys)
+    item_keys = [_accepted_keys(o) for o in label.expected_obligations]
     judge_out = None
     if judge is not None and not record.refused and label.expected_obligations:
         cited_texts = {pid: passages[pid].text for pid in record.passages if pid in passages}
@@ -284,7 +291,7 @@ def _score_brief_item(
         "language_ok": lang_ok,
         "hygiene_clean": hygiene["clean"],
         "section_coverage": sec_cov,
-        "citation_recall_key": cit_m["recall"],
+        "citation_recall_key": m.item_key_recall(record.passages, item_keys),
         "judge": judge_out,
         "passed": bool(not record.refused and integrity_ok and lang_ok and hygiene["clean"]),
     }

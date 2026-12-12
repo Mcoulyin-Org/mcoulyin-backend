@@ -164,6 +164,19 @@ def citation_key_metrics(
     return {**prf, "exact_match": bool(gold_keys) and gold_keys <= pred_keys}
 
 
+def item_key_recall(
+    predicted_passages: Sequence[str], items: Sequence[set[tuple[str, str]]]
+) -> float:
+    """Share of label items (a defect, an obligation) cited by at least one of their accepted
+    ``(text_key, article)`` keys: the gold one or an ``also`` alternative. 0.0 with no item."""
+    if not items:
+        return 0.0
+    pred_keys = {
+        key for pid in predicted_passages if (key := passage_text_key_and_article(pid)) is not None
+    }
+    return sum(bool(keys & pred_keys) for keys in items) / len(items)
+
+
 def passage_integrity(
     record: AnswerRecord, known_passages: set[str] | None = None
 ) -> tuple[bool, str]:
