@@ -199,11 +199,12 @@ def test_list_items_are_verified_with_their_lead_in():
         "Le délai court dès la fin des fonctions [S2].\n"
         "- un tiret sans introduction [S2]."
     )
+    lead = "(context, not judged: Pendant deux (2) ans, il leur est interdit :)"
     assert in_context(split_claims(reply, 2)) == [
         "Ils ne peuvent exercer.",
         "Pendant deux (2) ans, il leur est interdit :",
-        "Pendant deux (2) ans, il leur est interdit : - d'exercer une activité.",
-        "Pendant deux (2) ans, il leur est interdit : 2) d'avoir des intérêts.",
+        f"{lead} - d'exercer une activité.",
+        f"{lead} 2) d'avoir des intérêts.",
         "Le délai court dès la fin des fonctions.",
         "- un tiret sans introduction.",
     ]
@@ -214,4 +215,16 @@ async def test_a_dropped_list_item_leaves_its_lead_in():
     call = OneCall(verdict(True, False))
     checked = await verify_reply(reply, PASSAGES, call)
     assert checked.reply == "Il est interdit :\n- d'exercer [S1]."
-    assert "1. Il est interdit : - d'exercer. (cites S1)" in call.prompts[0][1]
+    claim = "1. (context, not judged: Il est interdit :) - d'exercer. (cites S1)"
+    assert claim in call.prompts[0][1]
+
+
+async def test_a_claim_is_judged_with_the_other_parts_of_its_article():
+    part1 = ART5.model_copy(update={"passage_id": "f2025090.loi-25-9001.art5.1", "text": "suite"})
+    passages = [ART5, DEX3, part1]
+    call = OneCall(verdict(True, True))
+    await verify_reply("Trois exemplaires [S1]. Le décret dit autre chose [S2].", passages, call)
+    system, user = call.prompts[0]
+    assert "1. Trois exemplaires. (cites S1, S3)" in user  # part .1 of the same article
+    assert "2. Le décret dit autre chose. (cites S2)" in user  # another text: alone
+    assert "[S3]" in system and "suite" in system

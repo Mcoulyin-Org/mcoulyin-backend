@@ -152,3 +152,8 @@ def test_the_classifier_sees_each_clause_opening_not_just_its_title():
     assert "x" * 300 in user and "x" * 301 not in user  # capped per clause
     _, outline_only = build_classify_prompt("Vérifie ce contrat.", [("C1", "Objet")])
     assert "C1: Objet\n" in outline_only
+
+
+def test_the_verifier_reads_an_amended_article_as_amended():
+    system, _ = build_verify_prompt([(1, "Deux sessions par an.", [1])], [])
+    assert "the amended wording is the law" in system

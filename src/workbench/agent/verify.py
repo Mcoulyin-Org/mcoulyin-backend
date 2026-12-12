@@ -25,6 +25,7 @@ Call = Callable[[str, str], Awaitable[GenerationResult]]
 _BOUNDARY = re.compile(r"(?<=[.!?؟])[ \t]+|\n+")
 _LEADING_LABELS = re.compile(r"^\s*(?:[\[【［][^\[\]【】［］]*[\]】］]\s*)+")
 _LIST_ITEM = re.compile(r"^(?:[-*•–]|\d{1,2}[.)])\s+")
+CONTEXT_OPEN, CONTEXT_CLOSE = "(context, not judged: ", ")"
 _TRUE = {"true", "yes", "oui", "supported", "1"}
 _FALSE = {"false", "no", "non", "unsupported", "not supported", "0"}
 
@@ -79,13 +80,17 @@ def in_context(claims: Sequence[Claim]) -> list[str]:
     "Ils ne peuvent, pendant deux ans : / - exercer une activité [S1]" would otherwise send the
     bare "- exercer une activité", whose subject and limits are in the lead-in, and a correct
     item gets judged unsupported. Only the item is dropped if it fails, never its lead-in.
+
+    The lead-in is marked as context: it cites nothing, is kept whatever the verdict, and may
+    hold facts from a passage the item does not cite ("Les personnes visées à l'article 40 …").
+    Judged as part of the item, it made correct items fail.
     """
     texts: list[str] = []
     lead = ""
     for claim in claims:
         text = strip_labels(claim.text).strip()
         if lead and _LIST_ITEM.match(text):
-            texts.append(f"{lead} {text}")
+            texts.append(f"{CONTEXT_OPEN}{lead}{CONTEXT_CLOSE} {text}")
             continue
         lead = text if text.endswith((":", "：")) else ""
         texts.append(text)
@@ -114,6 +119,23 @@ def parse_verdicts(reply: str) -> dict[int, bool] | None:
     return verdicts or None
 
 
+def with_sibling_parts(labels: Sequence[int], passages: Sequence[Passage]) -> tuple[int, ...]:
+    """``labels`` plus the labels of the other given parts of the same article.
+
+    A long article is split into parts (``….art2.0``, ``….art2.1``, …). The model often cites
+    the part with the article's heading for a sentence whose words are in the next part, and
+    judged against the cited part alone a correct claim gets dropped. Parts are siblings when
+    their passage IDs differ only in the part number.
+    """
+    article = {p.passage_id.rsplit(".", 1)[0] for p in (passages[n - 1] for n in labels)}
+    siblings = [
+        n
+        for n, p in enumerate(passages, start=1)
+        if n not in labels and p.passage_id.rsplit(".", 1)[0] in article
+    ]
+    return (*labels, *siblings)
+
+
 @dataclass(frozen=True)
 class Verdicts:
     """Which claims their passages state: ``supported[k]`` for the k-th claim (0-based)."""
@@ -132,10 +154,15 @@ async def verify_claims(
 ) -> Verdicts:
     """Judge each (claim text, cited labels) against those passages, in one call.
 
-    ``passages[0]`` is ``[S1]``. Claims with no label are not judged. On a failed call or an
+    ``passages[0]`` is ``[S1]``. Claims with no label are not judged. A claim is judged against
+    its cited passages and their sibling parts (``with_sibling_parts``). On a failed call or an
     unusable verdict, nothing is judged and ``error`` says why.
     """
-    judged = [(i, text, tuple(labels)) for i, (text, labels) in enumerate(claims) if labels]
+    judged = [
+        (i, text, with_sibling_parts(labels, passages))
+        for i, (text, labels) in enumerate(claims)
+        if labels
+    ]
     supported: list[bool | None] = [None] * len(claims)
     if not judged:
         return Verdicts(supported)
