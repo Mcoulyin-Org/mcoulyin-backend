@@ -8,6 +8,13 @@
 
 Only the last 12 history messages are kept, each clipped to 4 000 characters.
 
+A scenario tree leaf adds two optional fields (JSON strings in the multipart form, like
+``history``): ``facts``, the user's answers along the path (``[{"question", "answer"}]``, at
+most 12, each text at most 500 characters, a non-empty answer), and ``passages``, the passage
+IDs its questions relied on (at most 40, each a valid passage ID). The agent gets the facts as
+the user's own statements, never cited, and pins the passages first. Both default to empty, so
+older clients are unchanged.
+
 Both answer with Server-Sent Events: one ``step`` event per ``TraceStep`` as the agent adds it
 (``agent/TRACES.md``), then ``done`` with ``{"record": AnswerRecord, "trace": Trace}``.
 ``solve`` never raises, so a refusal is a normal ``done`` with ``record.refused``; ``error`` is
@@ -41,7 +48,7 @@ from pydantic import (
 
 from workbench.agent import solve
 from workbench.deps import require_api_key
-from workbench.legal.models import Task, TraceStep
+from workbench.legal.models import PASSAGE_ID_RE, Task, TraceStep
 
 log = structlog.get_logger(__name__)
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
@@ -81,6 +88,41 @@ def _recent(history: list[HistoryMessage]) -> list[HistoryMessage]:
     return history[-_HISTORY_MESSAGES:]
 
 
+MAX_FACTS = 12
+MAX_FACT_CHARS = 500
+MAX_PASSAGES = 40
+
+
+class Fact(BaseModel):
+    """One answer the user gave along a scenario tree path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(default="", max_length=MAX_FACT_CHARS)
+    answer: str = Field(min_length=1, max_length=MAX_FACT_CHARS)
+
+    @field_validator("question", "answer")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("answer")
+    @classmethod
+    def _non_empty(cls, value: str) -> str:
+        if not value:
+            raise ValueError("empty answer")
+        return value
+
+
+def _passage_id(value: str) -> str:
+    if not PASSAGE_ID_RE.match(value):
+        raise ValueError("not a passage ID")
+    return value
+
+
+PassageId = Annotated[str, Field(max_length=120), AfterValidator(_passage_id)]
+
+
 class TaskRequest(BaseModel):
     """A question or a brief, as in the task file (a document goes through ``/document``)."""
 
@@ -92,9 +134,25 @@ class TaskRequest(BaseModel):
     history: Annotated[list[HistoryMessage], AfterValidator(_recent)] = Field(
         default_factory=list, max_length=100
     )
+    facts: list[Fact] = Field(default_factory=list, max_length=MAX_FACTS)
+    passages: list[PassageId] = Field(default_factory=list, max_length=MAX_PASSAGES)
 
 
 _HISTORY_LIST = TypeAdapter(list[HistoryMessage])
+_FACT_LIST = TypeAdapter(Annotated[list[Fact], Field(max_length=MAX_FACTS)])
+_PASSAGE_LIST = TypeAdapter(Annotated[list[PassageId], Field(max_length=MAX_PASSAGES)])
+
+
+def _form_list(raw: str | None, adapter: TypeAdapter, message: str) -> tuple:
+    """A multipart field holding the JSON list ``/tasks`` takes."""
+    if not raw:
+        return ()
+    try:
+        return tuple(adapter.validate_json(raw))
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=message
+        ) from exc
 
 
 def _form_history(raw: str | None) -> tuple[HistoryMessage, ...]:
@@ -139,6 +197,8 @@ async def _events(
     base_dir: Path | None,
     upload_dir: Path | None,
     history: Sequence[HistoryMessage] = (),
+    facts: Sequence[Fact] = (),
+    passages: Sequence[str] = (),
 ) -> AsyncIterator[bytes]:
     """Steps as the agent adds them, then the result; the agent stops if the client leaves."""
     queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
@@ -151,6 +211,10 @@ async def _events(
             kwargs: dict[str, Any] = {"base_dir": base_dir, "on_step": on_step}
             if history:
                 kwargs["history"] = history
+            if facts:
+                kwargs["facts"] = facts
+            if passages:
+                kwargs["passages"] = passages
             record, trace = await solve(task, **kwargs)
             result = {
                 "record": record.model_dump(mode="json"),
@@ -182,10 +246,12 @@ def _stream(
     base_dir: Path | None = None,
     upload_dir: Path | None = None,
     history: Sequence[HistoryMessage] = (),
+    facts: Sequence[Fact] = (),
+    passages: Sequence[str] = (),
 ) -> StreamingResponse:
-    log.info("api.task", task_id=task.id, kind=task.kind)
+    log.info("api.task", task_id=task.id, kind=task.kind, facts=len(facts), pinned=len(passages))
     return StreamingResponse(
-        _events(task, base_dir, upload_dir, history),
+        _events(task, base_dir, upload_dir, history, facts, passages),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )
@@ -201,6 +267,8 @@ async def run_task(
     return _stream(
         _task(question=payload.question, brief=payload.brief, instruction=payload.instruction),
         history=tuple(payload.history),
+        facts=tuple(payload.facts),
+        passages=tuple(payload.passages),
     )
 
 
@@ -210,10 +278,23 @@ async def check_document(
     file: Annotated[UploadFile, File()],
     instruction: Annotated[str | None, Form(max_length=4_000)] = None,
     history: Annotated[str | None, Form(max_length=200_000)] = None,
+    facts: Annotated[str | None, Form(max_length=20_000)] = None,
+    passages: Annotated[str | None, Form(max_length=10_000)] = None,
     _: Annotated[None, Depends(require_api_key)] = None,
 ) -> StreamingResponse:
     _check_rate(request)
     messages = _form_history(history)
+    given = _form_list(
+        facts,
+        _FACT_LIST,
+        f"facts must be a JSON list of at most {MAX_FACTS} "
+        "{question, answer} objects with a non-empty answer.",
+    )
+    pinned = _form_list(
+        passages,
+        _PASSAGE_LIST,
+        f"passages must be a JSON list of at most {MAX_PASSAGES} passage IDs.",
+    )
     name = _UNSAFE_NAME.sub("_", Path(file.filename or "").name).strip(" .") or "document"
     limit = request.app.state.workbench_state.settings.task_upload_max_mb * _CHUNK
     upload_dir = Path(tempfile.mkdtemp(prefix="task-"))
@@ -236,4 +317,11 @@ async def check_document(
     except BaseException:
         shutil.rmtree(upload_dir, ignore_errors=True)
         raise
-    return _stream(task, base_dir=upload_dir, upload_dir=upload_dir, history=messages)
+    return _stream(
+        task,
+        base_dir=upload_dir,
+        upload_dir=upload_dir,
+        history=messages,
+        facts=given,
+        passages=pinned,
+    )
