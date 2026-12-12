@@ -19,6 +19,7 @@ from workbench.api.chat import router as chat_router
 from workbench.api.documents import router as documents_router
 from workbench.api.feedback import router as feedback_router
 from workbench.api.health import router as health_router
+from workbench.api.interview import router as interview_router
 from workbench.api.passages import router as passages_router
 from workbench.api.tasks import router as tasks_router
 from workbench.config import Settings, get_settings
@@ -418,6 +419,7 @@ def create_app(
     app.include_router(documents_router)
     app.include_router(chat_router)
     app.include_router(tasks_router)
+    app.include_router(interview_router)
     app.include_router(passages_router)
     origins = [o.strip() for o in app_settings.cors_origins.split(",") if o.strip()]
     if origins:  # the web UI runs from its own repo, on another origin
