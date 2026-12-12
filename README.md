@@ -3,7 +3,7 @@
 Grounded answers, document checks and drafts on Algerian law (French and Arabic), every claim tied
 to its text, article and Journal Officiel page.
 
-**Solution document (PDF):** _link to come_ · **Demo video:** _link to come_ ·
+**Solution document (PDF) and demo video:** [Google Drive folder](https://drive.google.com/drive/folders/1m_iiCuJItcVSenFOx61BDVIEjEoD9GYy) ·
 **Web UI:** [qanun-frontend](https://github.com/Mcoulyin-Org/qanun-frontend) · Plan: [PRD.md](PRD.md)
 
 ## The problem
