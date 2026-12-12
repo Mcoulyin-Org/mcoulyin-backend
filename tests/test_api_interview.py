@@ -1,15 +1,19 @@
 """``POST /api/v1/interview/next``: auth, validation, and a step with the agent stubbed."""
 
+import json
 from collections.abc import Generator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.test_api_tasks_passages import AUTH, SPLIT, build
+from tests.test_api_tasks_passages import AUTH, SPLIT, FixtureRetriever, build
+from workbench.agent.deps import AgentDeps, configure
 from workbench.agent.interview import Choice, Fact, InterviewQuestion, InterviewStep
 from workbench.api import interview as interview_api
+from workbench.interview_cache import InterviewCache, interview_key
 from workbench.legal.models import Citation
+from workbench.llm.client import GenerationResult, GenerationUsage
 
 URL = "/api/v1/interview/next"
 ROOT = {"kind": "question", "text": "Combien de temps dure ma période d'essai ?"}
@@ -144,3 +148,65 @@ def test_the_real_agent_is_ready_when_nothing_is_configured(client) -> None:
         "passages": [],
         "reason": "unavailable",
     }
+
+
+def ask(system):
+    return json.dumps(
+        {
+            "type": "question",
+            "text": "La convocation fictive a-t-elle été écrite ?",
+            "choices": ["Oui", "Non"],
+            "why": "Un délai minimum sépare la convocation de l'entretien [S1].",
+        }
+    )
+
+
+@pytest.fixture
+def scripted() -> Generator[list]:
+    """The real agent on the fixture gazette (lookups only), with a scripted LLM."""
+    from tests.test_agent_qa import ScriptedLLM
+
+    llm = ScriptedLLM()
+    configure(AgentDeps(retriever=FixtureRetriever(), generator=llm, model="fake/model"))
+    yield llm
+    configure(None)
+
+
+def test_a_grounded_step_is_served_from_the_cache_the_second_time(client, scripted) -> None:
+    scripted.replies += [ask]
+    body = {"root": ROOT, "path": [STEP], "passages": [SPLIT]}
+    first = client.post(URL, json=body, headers=AUTH)
+    assert first.status_code == 200 and first.json()["type"] == "question"
+    assert len(scripted.prompts) == 1
+
+    again = client.post(URL, json=body, headers=AUTH)
+    assert again.json() == first.json()
+    assert len(scripted.prompts) == 1  # 0 generator calls on the second request
+
+    other = {**body, "path": [{**STEP, "answer": "Non"}]}  # another answer: another node
+    scripted.replies += [ask]
+    assert client.post(URL, json=other, headers=AUTH).status_code == 200
+    assert len(scripted.prompts) == 2
+
+
+def test_a_failed_step_is_not_cached(client, scripted) -> None:
+    failed = GenerationResult(None, GenerationUsage(llm_calls=1), error="providers_exhausted")
+    scripted.replies += [failed, ask]
+    body = {"root": ROOT, "path": [STEP], "passages": [SPLIT]}
+    first = client.post(URL, json=body, headers=AUTH).json()
+    assert first["type"] == "ready" and first["reason"] == "unavailable"
+
+    second = client.post(URL, json=body, headers=AUTH).json()
+    assert second["type"] == "question" and len(scripted.prompts) == 2
+
+
+def test_cache_entries_expire_and_the_oldest_goes_first() -> None:
+    now = [0.0]
+    cache = InterviewCache(size=2, ttl_s=10, clock=lambda: now[0])
+    keys = [interview_key("question", f"Q {i}", [("q1", "Oui")], "fr", "v1") for i in range(3)]
+    for key in keys:
+        cache.put(key, {"type": "ready"})
+    assert cache.get(keys[0]) is None and cache.get(keys[2]) == {"type": "ready"}
+    now[0] = 11
+    assert cache.get(keys[2]) is None
+    assert interview_key("question", " q  0 ", [("q1", " OUI")], "fr", "v1") == keys[0]

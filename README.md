@@ -70,6 +70,15 @@ longer drafts and check reports fit. A grounded prompt is about 2.5–4k tokens.
 | Question | ≤ 5 | ~10–20k | ~1–3k |
 | Document check | ≤ 15 | ~40–60k | ~10–20k |
 | Draft | ≤ 15 | ~40–60k | ~10–25k |
+| Scenario tree node (UI) | 1 (first node 2, ≤ 3) | ~3–5k | ~0.2k |
+
+**Scenario tree (web UI only, never in `./run`).** `POST /api/v1/interview/next` costs 1 LLM
+call per question node; the first node also searches and adds the rewrite (or, for a brief, the
+plan), so 2 calls; a dropped ungrounded reply adds 1 (cap 3 per node). A path is at most 6
+questions. A path of 5 questions ending in a Q&A leaf is ≈ 10 calls (6 for the questions, up to
+5 for the leaf); a draft or check leaf adds up to 15 instead. Going back to a node already seen
+costs nothing: grounded steps are cached in memory by root, path, language and corpus
+(`INTERVIEW_CACHE_SIZE`, default 1024; `INTERVIEW_CACHE_TTL_S`, default 3600).
 
 A 60-task file with a third of each kind stays under ~2.5M prompt and ~0.6M output tokens. These
 figures are ceilings from the call caps. That costs $0 on ai-grid's free credits. At a typical

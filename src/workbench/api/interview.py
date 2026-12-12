@@ -14,6 +14,9 @@ object of a check report (``agent/TRACES.md``). The reply is ``agent/interview.p
 ``{"type": "ready", "facts": […], "passages": […], "reason": "…"}``. Limits: ``root.text``
 4 000 characters, ``path`` 6 answers of 500 characters, ``passages`` 40 valid IDs. Same auth,
 rate limit and error shape as ``/api/v1/tasks``.
+
+Grounded steps are cached by root, path (question IDs and answers), language and corpus
+version (``interview_cache.py``): going back to a node already seen costs no LLM call.
 """
 
 from typing import Annotated, Any, Literal
@@ -22,9 +25,18 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from workbench.agent.interview import MAX_DEPTH, InterviewRoot, PathStep, next_question
+from workbench.agent.deps import configured
+from workbench.agent.interview import (
+    MAX_DEPTH,
+    InterviewRoot,
+    PathStep,
+    next_question,
+    request_text,
+)
+from workbench.agent.language import script_language
 from workbench.api.tasks import _check_rate
 from workbench.deps import require_api_key
+from workbench.interview_cache import interview_key
 from workbench.legal.models import PASSAGE_ID_RE
 
 log = structlog.get_logger(__name__)
@@ -111,12 +123,27 @@ async def interview_next(
         finding=payload.root.finding.model_dump() if payload.root.finding else None,
     )
     path = [PathStep(**step.model_dump()) for step in payload.path]
+    cache = getattr(request.app.state.workbench_state, "interview_cache", None)
+    deps = configured()
+    key = None
+    if cache is not None and deps is not None:
+        text = request_text(root)
+        version = f"{getattr(deps.retriever, 'collection', '?')}|{deps.model}"
+        pairs = [(s.question_id, s.answer) for s in path]
+        key = interview_key(root.kind, text, pairs, script_language(text), version)
+        if (hit := cache.get(key)) is not None:
+            log.info("api.interview", kind=root.kind, depth=len(path), cached=True)
+            return hit
     step = await next_question(root, path, list(payload.passages))
+    body = step.model_dump(mode="json", exclude_none=True)
+    if key is not None and step.grounded:
+        cache.put(key, body)  # type: ignore[union-attr]
     log.info(
         "api.interview",
         kind=root.kind,
         depth=len(path),
         type=step.type,
         reason=step.reason,
+        cached=False,
     )
-    return step.model_dump(mode="json", exclude_none=True)
+    return body
