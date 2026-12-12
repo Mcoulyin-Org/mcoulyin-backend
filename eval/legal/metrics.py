@@ -16,6 +16,7 @@ from workbench.legal.models import PASSAGE_ID_RE, AnswerRecord, Citation, Langua
 from workbench.text.lang import detect_language
 
 _THOUSANDS = re.compile(r"(?<=\d)[ ,.\u00a0\u202f](?=\d{3}(?!\d))")
+_DASHES = re.compile(r"[\u2010-\u2015\u2212]")  # hyphen, en/em dashes, minus: "04–181" = "04-181"
 # French typography puts a (thin) space before "%": "30 %" is "30%".
 _PERCENT_SPACE = re.compile(r"(?<=\d)[ \u00a0\u202f]+(?=%)")
 _INLINE_REF = re.compile(
@@ -225,7 +226,7 @@ def alce_citation_metrics(claims: Sequence[ClaimAttribution]) -> dict[str, float
 
 
 def _norm_fact(text: str) -> str:
-    return fold(_PERCENT_SPACE.sub("", _THOUSANDS.sub("", text)))
+    return fold(_DASHES.sub("-", _PERCENT_SPACE.sub("", _THOUSANDS.sub("", text))))
 
 
 def gold_match(answer: str, gold: Sequence[str]) -> tuple[bool, list[str]]:
