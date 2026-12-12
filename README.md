@@ -1,11 +1,62 @@
 # Qanun
 
 Grounded answers, document checks and drafts on Algerian law (French and Arabic), every claim tied
-to its text, article and Journal Officiel page. Plan: [PRD.md](PRD.md). Team rules: [CLAUDE.md](CLAUDE.md).
+to its text, article and Journal Officiel page.
+
+**Solution document (PDF):** _link to come_ · **Demo video:** _link to come_ ·
+**Web UI:** [qanun-frontend](https://github.com/Mcoulyin-Org/qanun-frontend) · Plan: [PRD.md](PRD.md)
+
+## The problem
+
+Algerian law changes through the Journal Officiel: thousands of decrees, orders and amendments a
+year, each issue a PDF in French and in Arabic. To answer "how long is the probation period for
+this public contract?" or "does my auto-entrepreneur contract meet the 2022 rules?", you have to
+know which text applies, find the right issue, read the article, and check whether a later text
+amended it. Lawyers do this by hand. Small businesses, auto-entrepreneurs, start-up founders and
+citizens usually can't, so they rely on hearsay, or on general chatbots that invent article
+numbers.
+
+**Who it is for:** people who need to act on Algerian law without being lawyers (founders,
+auto-entrepreneurs, small importers, public-procurement bidders), and the lawyers and advisers who
+serve them and need the source fast.
+
+**What Qanun does:** it answers a question, checks a document clause by clause, or drafts a new
+document from a brief, in French or Arabic. Every claim cites a text and an article, and the
+gazette page is one click away. When the collection doesn't state the fact, it says so instead of
+guessing.
 
 The only legal source is the Journal Officiel on [www.joradp.dz](https://www.joradp.dz), issues
 dated 2020-01-01 → 2026-11-30 (French and Arabic editions). The model reads, translates and writes.
 The law always comes from that collection.
+
+## Quick start
+
+Prerequisites: Linux or macOS, Python 3.12 with [uv](https://docs.astral.sh/uv/), Docker (for
+Qdrant), ~4 GB of disk for the models and the index. No GPU needed.
+
+```bash
+uv sync --locked                    # install
+cp .env.example .env                # then set LLM_MODEL and its key (see "Switching the model")
+make models                         # local embedding, reranker and OCR files into ./models
+docker compose up -d qdrant         # vector store on localhost:6333
+QDRANT_URL=http://localhost:6333 make fetch-index   # prebuilt index from our GitHub Release (~10 min, CPU)
+```
+
+The release (`h4.2-corpus-layout`: passages, bge-m3 vectors and `SHA256SUMS`, no PDFs) saves the
+hours `make corpus` takes to rebuild it from joradp.dz.
+
+**Test the core flow** with one question:
+
+```bash
+cat > /tmp/q.json <<'EOF'
+[{"id": "q1", "question": "Qui peut obtenir le statut d'auto-entrepreneur ?"}]
+EOF
+./run /tmp/q.json /tmp/a.json && cat /tmp/a.json
+```
+
+The answer comes with `citations` (text + article) and `passages` (IDs). Open any passage with
+`make dev` and `GET http://localhost:8000/api/v1/passages/<passage_id>`, which also links the
+gazette page.
 
 ## Run
 
@@ -19,7 +70,7 @@ uv run python scripts/validate_answers.py answers.json
 `answers.json` (plus a trace per task). A refused task always has `citations: []`. The validator
 checks the file against the brief's format before it is sent.
 
-It needs the built collection (`make corpus`, see below) and an LLM set in `.env`
+It needs the index (Quick start, or `make corpus` to rebuild it) and an LLM set in `.env`
 (`cp .env.example .env`). Without an LLM, every task is refused as "service unavailable" and the
 file stays valid.
 
@@ -83,6 +134,75 @@ costs nothing: grounded steps are cached in memory by root, path, language and c
 A 60-task file with a third of each kind stays under ~2.5M prompt and ~0.6M output tokens. These
 figures are ceilings from the call caps. That costs $0 on ai-grid's free credits. At a typical
 paid price for a ~30B open model (well under $1 per million tokens), the run would cost under $3.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Offline["Collection (offline, make corpus or make fetch-index)"]
+        JO["joradp.dz<br/>JO PDFs FR + AR<br/>2020 → 2026-11"] --> P["Parse + OCR<br/>normalize Arabic"]
+        P --> C["Legal chunker<br/>text → article → part"]
+        C --> IDX[("Qdrant<br/>bge-m3 dense + BM25")]
+    end
+    subgraph Online["Per task"]
+        IN["./run tasks.json<br/>or web UI (FastAPI)"] --> S["agent.solve(task)"]
+        S --> R["Hybrid search<br/>+ cross-encoder rerank"]
+        R --> IDX
+        S --> GW["LLM gateway<br/>LLM_MODEL=provider/model"]
+        GW --> LLM["Hosted API<br/>or local Ollama"]
+        S --> V["Verifier<br/>claim vs passage"]
+        V --> OUT["answers.json / UI<br/>citations from passage metadata"]
+    end
+```
+
+- `scripts/jo_*.py` and `src/workbench/ingest/`: scrape, parse, chunk, index.
+- `src/workbench/retrieval/`: hybrid search and reranking (local, no LLM).
+- `src/workbench/agent/`: the question, document-check and draft agents behind `agent.solve`,
+  their call budgets and the verifier. [TRACES.md](src/workbench/agent/TRACES.md) documents a trace.
+- `src/workbench/llm/`: the gateway. Every LLM call goes through it.
+- `src/workbench/runner/` and `./run`: the task-file runner (workers, deadline watchdog, retries,
+  always-valid output).
+- `src/workbench/api/`: the HTTP API the web UI uses, including the passage permalink.
+- `eval/legal/`: labelled questions, documents and briefs, and the scorer.
+
+## Privacy and security
+
+- **Fictional data only.** Every demo, test document and brief in this repo is invented. No real
+  names, IDs or contracts.
+- **What leaves the machine.** Retrieval, embeddings, reranking and OCR run locally. The LLM call
+  sends the question, the retrieved passages and, for a document check, the document's text to
+  the provider in `LLM_MODEL`. For confidential documents, use a local model
+  (`LLM_MODEL=ollama/...`) so nothing leaves the laptop.
+- **Uploads are not kept.** A document uploaded through the UI goes to a temporary folder that is
+  deleted when its task ends. Uploads are capped at `TASK_UPLOAD_MAX_MB` (20 MB).
+- **Logs.** The code never logs document text, user documents or API keys. Traces record steps,
+  passage IDs and timings.
+- **API access.** User routes (tasks, chat, feedback) need `Authorization: Bearer <API_KEY>`,
+  compared in constant time. Admin routes need a separate key. Chat is rate-limited per client.
+  CORS allows only the origins in `CORS_ORIGINS`. The passage and gazette routes are public reads
+  of published law.
+- **Keys** live in `.env`, never in code. The `.env` committed for judging holds one dedicated key
+  with a spending cap, revoked after judging.
+- **Answer safety.** Citations are written from passage metadata, never typed by the model. A
+  verifier drops claims the cited passage doesn't support. The agent refuses outside Algerian law
+  or the time window. Qanun is an aid to read the law, not legal advice.
+
+## Technology choices
+
+| Part | Choice | Open source? | Why |
+|---|---|---|---|
+| Language, packaging | Python 3.12, uv | Yes | Team's stack, reproducible lock file |
+| API | FastAPI | Yes | Async, streaming for the UI |
+| Vector store | Qdrant | Yes (Apache-2.0), self-hosted | Dense + sparse vectors in one query |
+| Embeddings | BAAI/bge-m3 | Yes (MIT), local | Strong on Arabic and French in one model |
+| Reranker | mmarco mMiniLMv2 cross-encoder | Yes (Apache-2.0), local | Multilingual, ~0.6 s per query on CPU (bge reranker was 5× slower) |
+| OCR | Tesseract | Yes (Apache-2.0), local | Some pages have no usable text layer |
+| LLM | Gemma 4 31B on ai-grid.io | Open weights, **hosted by a third party** | Good French and Arabic, free credits. The gateway swaps it for any hosted or local model with one setting |
+| Web UI | React + Vite ([qanun-frontend](https://github.com/Mcoulyin-Org/qanun-frontend)) | Yes | |
+
+The one third-party dependency at run time is the hosted LLM. Everything else runs on the laptop,
+and the LLM can run locally too through Ollama. No agent framework: plain Python, so every LLM
+call is explicit and capped.
 
 ## Approach
 
@@ -166,8 +286,34 @@ uv run python -m eval.legal.score out/dev.json
 ./run eval/legal/tasks_dev.json out/dev.json --replay eval/legal/recordings --no-resume  # re-score, no quota
 ```
 
-All demo data, test documents and briefs are fictional. Parts of the ingestion, retrieval and LLM
-gateway code come from earlier work by team members, relicensed under Apache-2.0 by their authors.
+## Folder structure
+
+```
+run                     the run command: ./run tasks.json answers.json
+src/workbench/          the application package (agents, retrieval, LLM gateway, runner, API)
+scripts/                collection build (jo_*.py), index fetch, answer validator, model download
+eval/legal/             labelled Q&A, documents and briefs, scorer; files/ holds the test documents
+eval/results/legal/     result summaries quoted in this README
+tests/                  pytest suite (make check runs the fast part)
+PRD.md                  the plan, decisions and their dates
+```
+
+## Team and credits
+
+Team **Mcoulyin**, DevFest Algiers 2026:
+
+| Member | Part |
+|---|---|
+| [nisbenz](https://github.com/nisbenz) | Collection: scraping, parsing, chunking, Arabic quality |
+| [rmz-24](https://github.com/rmz-24) | Agents: question, document check, drafting, verifier |
+| [abdelrzz9](https://github.com/abdelrzz9) | Runner, evaluation, LLM gateway |
+| [AnisCHD](https://github.com/AnisCHD) | Web UI, API, documentation, pitch |
+
+**External code, data and tools.** Legal data: only the Journal Officiel from www.joradp.dz.
+Models: listed under [Models and costs](#models-and-costs), with their sources. Parts of the
+ingestion, retrieval and LLM gateway code come from earlier work by team members, relicensed under
+Apache-2.0 by their authors. Libraries are listed in `pyproject.toml`. All demo data, test
+documents and briefs are fictional.
 
 ## License
 
