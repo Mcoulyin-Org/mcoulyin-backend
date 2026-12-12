@@ -6,7 +6,7 @@ import pytest
 
 from tests.legal_helpers import make_passage_retriever
 from tests.test_agent_check import requirements
-from tests.test_agent_draft import BRIEF, CLEAN, PLAN, first_draft
+from tests.test_agent_draft import BRIEF, CLEAN, KEEP_ALL, PLAN, first_draft
 from tests.test_agent_qa import ScriptedLLM
 from tests.test_agent_verify import verdict
 from workbench.agent import AgentDeps, router, solve
@@ -21,7 +21,7 @@ async def retriever(tmp_path):
 
 
 def draft_llm():
-    return ScriptedLLM(PLAN, requirements, first_draft, CLEAN, verdict(True, True, True))
+    return ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, CLEAN, verdict(True, True, True))
 
 
 def deps(retriever, llm):

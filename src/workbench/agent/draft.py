@@ -11,7 +11,7 @@ passages do not state.
 
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -42,6 +42,7 @@ from workbench.llm.prompts import (
     build_brief_prompt,
     build_draft_prompt,
     build_revise_prompt,
+    build_scope_prompt,
 )
 
 MAX_LLM_CALLS = 15
@@ -53,6 +54,10 @@ MAX_QUERIES = 6
 # expected articles retrieved, 2026-12-11). Two texts instead of one: 20. Adding one query per
 # template section to that second round: 20 -> 23 of 34 on the dry-run plans (2026-12-11).
 FIRST_PASSAGES = 16
+# A checklist rule per template section first, 16 at most: at the check agent's 12, a public
+# procurement draft spent two on payment and two on disputes and had none left for termination,
+# a section the draft then left "[Sans objet]" with its article retrieved (2026-12-11).
+MAX_REQUIREMENTS = 16
 
 TEXT: dict[Language, dict[str, str]] = {
     "fr": {
@@ -119,14 +124,26 @@ async def _draft(
     doc_type, template, missing, queries = await _plan(deps, budget, brief, instruction, trace)
     topics = search_topics(template, language)
     sections = [f"{s} {template.name[language]}" for s in template.sections[language]]
+
+    async def scope(found: list[Passage]) -> list[Passage]:
+        return await _in_scope(deps, budget, brief, instruction, doc_type, found, trace)
+
     passages = await _rules(
-        deps, [brief.strip() or instruction, *queries, *topics], sections, trace
+        deps, [brief.strip() or instruction, *queries, *topics], sections, trace, scope
     )
     if not passages:
         raise Refuse("no_rules")
     twins = await deps.retriever.twins(passages)
     requirements = await list_requirements(
-        deps, budget, f"{brief}\n\n{instruction}", doc_type, language, passages, trace
+        deps,
+        budget,
+        f"{brief}\n\n{instruction}",
+        doc_type,
+        language,
+        passages,
+        trace,
+        sections=template.sections[language],
+        limit=MAX_REQUIREMENTS,
     )
     draft = await _write(
         deps,
@@ -200,7 +217,11 @@ _PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,80}\]")
 
 
 async def _rules(
-    deps: AgentDeps, queries: list[str], sections: list[str], trace: Trace
+    deps: AgentDeps,
+    queries: list[str],
+    sections: list[str],
+    trace: Trace,
+    scope: Callable[[list[Passage]], Awaitable[list[Passage]]] | None = None,
 ) -> list[Passage]:
     """The brief's own words and the planned queries, then the same queries and one per
     template section ("Modalités de paiement marché public") inside the governing text. The
@@ -209,8 +230,52 @@ async def _rules(
     ("Rédige ce document…")."""
     cap = get_settings().draft_max_passages
     return await retrieve_with_governing(
-        deps, queries, trace, FIRST_PASSAGES, cap, within_only=sections
+        deps, queries, trace, FIRST_PASSAGES, cap, within_only=sections, scope=scope
     )
+
+
+async def _in_scope(
+    deps: AgentDeps,
+    budget: Budget,
+    brief: str,
+    instruction: str,
+    doc_type: str,
+    passages: list[Passage],
+    trace: Trace,
+) -> list[Passage]:
+    """The passages whose text can govern this document, judged by the texts' titles. Search
+    takes the closest wording: with no general rule on fixed-term contracts in the collection
+    (Loi 90-11 is from 1990), a brief hiring an accountant found the decree for doctorate
+    holders hired for research, and the draft became a research contract (issue #112). One
+    call; when it fails, every passage is kept."""
+    started = time.perf_counter()
+    titles: dict[str, str] = {}
+    for p in passages:
+        titles.setdefault(p.text_key, p.text_title)
+    system, user = build_scope_prompt(brief, instruction, doc_type, list(titles.items()))
+    result = await budget.call(deps.generator, system, user)
+    data = json_object(result.text) if result.ok else None
+    excluded: dict[str, str] = {}
+    for item in (data or {}).get("exclude") or []:
+        key = item.get("key") if isinstance(item, dict) else item
+        if isinstance(key, str) and key.strip() in titles:
+            reason = item.get("reason") if isinstance(item, dict) else ""
+            excluded[key.strip()] = str(reason or "").strip()[:200]
+    kept = [p for p in passages if p.text_key not in excluded]
+    trace.add(
+        "plan",
+        f"Scope: {len(titles) - len(excluded)} of {len(titles)} text(s) kept, "
+        f"{len(passages) - len(kept)} passage(s) left out"
+        + ("" if data else f" (failed: {result.error or 'invalid reply'})"),
+        detail={
+            "excluded": [{"text_key": k, "reason": r} for k, r in excluded.items()],
+            "error": None if data else (result.error or "invalid_reply"),
+        },
+        passages=[p.passage_id for p in kept],
+        llm_calls=result.usage.llm_calls,
+        duration_ms=_ms(started),
+    )
+    return kept
 
 
 def split_notes(draft: str, heading: str) -> tuple[str, list[str]]:

@@ -29,6 +29,7 @@ PLAN = json.dumps(
         "queries": json.loads(CLASSIFY)["queries"],
     }
 )
+KEEP_ALL = json.dumps({"exclude": []})
 
 
 def first_draft(system):
@@ -85,7 +86,7 @@ def deps(retriever, llm, *, verify=True):
 
 
 async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever):
-    llm = ScriptedLLM(PLAN, requirements, first_draft, SELF_CHECK)
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, SELF_CHECK)
     llm.replies += [revision(llm), verdict(True, True, True, True)]
     record, trace = await solve(BRIEF, deps=deps(retriever, llm))
 
@@ -113,11 +114,11 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
     ]
     kinds = [s.kind for s in trace.steps]
     assert kinds == [
-        *("plan", "search", "search", "plan"),
+        *("plan", "search", "plan", "search", "plan"),
         *("draft", "check", "draft", "verify", "answer"),
     ]
-    assert trace.llm_calls == 6 and trace.outcome == "answered"
-    first, governing = trace.steps[1], trace.steps[2]
+    assert trace.llm_calls == 7 and trace.outcome == "answered"
+    first, governing = trace.steps[1], trace.steps[3]
     assert first.detail["queries"][-1] == BRIEF.brief  # the brief searches, not the instruction
     assert governing.detail["filter"] == ["loi-25-9001"]  # most citable passages come from it
     assert not set(first.passages) & set(governing.passages)
@@ -126,6 +127,13 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
     # one query per template section, in the governing text only, after the planned ones
     assert governing.detail["queries"][-len(sections) - 1 : -1] == sections
     assert not set(sections) & set(first.detail["queries"])
+    checklist_system, checklist_user = llm.prompts[2]
+    assert (
+        "Sections of the document to draft:\n"
+        + "\n".join(f"- {s}" for s in template.sections["fr"])
+        in checklist_user
+    )  # one rule per section first
+    assert "at most 16 requirements" in checklist_system
 
     ready = trace.steps[-1].detail  # what the UI shows, in parts
     assert (
@@ -140,14 +148,14 @@ async def test_a_brief_becomes_a_sourced_draft_fixed_by_its_self_check(retriever
 
 
 async def test_a_clean_self_check_needs_no_revision(retriever):
-    llm = ScriptedLLM(PLAN, requirements, first_draft, CLEAN, verdict(True, True, True))
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, CLEAN, verdict(True, True, True))
     record, trace = await solve(BRIEF, deps=deps(retriever, llm))
     assert not record.refused and "Article 5" not in record.answer
-    assert [s.kind for s in trace.steps].count("draft") == 1 and trace.llm_calls == 5
+    assert [s.kind for s in trace.steps].count("draft") == 1 and trace.llm_calls == 6
 
 
 async def test_the_verifier_drops_an_obligation_its_passage_does_not_state(retriever):
-    llm = ScriptedLLM(PLAN, requirements, first_draft, CLEAN, verdict(True, False, True))
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, CLEAN, verdict(True, False, True))
     record, trace = await solve(BRIEF, deps=deps(retriever, llm))
     assert "période d'essai" not in record.answer
     assert Citation(text="Loi n° 25-9001", article="12 bis") not in record.citations
@@ -155,7 +163,9 @@ async def test_the_verifier_drops_an_obligation_its_passage_does_not_state(retri
 
 
 async def test_a_revision_that_loses_its_labels_is_not_used(retriever):
-    llm = ScriptedLLM(PLAN, requirements, first_draft, SELF_CHECK, "Texte sans étiquette.")
+    llm = ScriptedLLM(
+        PLAN, KEEP_ALL, requirements, first_draft, SELF_CHECK, "Texte sans étiquette."
+    )
     record, trace = await solve(BRIEF, deps=deps(retriever, llm, verify=False))
     assert "Texte sans étiquette" not in record.answer
     assert "first draft kept" in trace.steps[-2].title
@@ -164,25 +174,25 @@ async def test_a_revision_that_loses_its_labels_is_not_used(retriever):
 async def test_a_failed_draft_call_is_a_fallback_refusal(retriever):
     failed = GenerationResult(None, GenerationUsage(llm_calls=1), "provider_5xx")
     record, trace = await solve(
-        BRIEF, deps=deps(retriever, ScriptedLLM(PLAN, requirements, failed))
+        BRIEF, deps=deps(retriever, ScriptedLLM(PLAN, KEEP_ALL, requirements, failed))
     )
     assert record.refused and trace.outcome == "fallback"
     assert "rédigé" in record.answer
 
 
 async def test_an_arabic_brief_gets_arabic_references_and_assumptions(retriever):
-    llm = ScriptedLLM(PLAN, requirements, first_draft, CLEAN, verdict(True, True, True))
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, CLEAN, verdict(True, True, True))
     task = Task(id="b02", brief="شركة وهمية للمحاسبة", instruction="اكتب عقد عمل محدد المدة.")
     record, _ = await solve(task, deps=deps(retriever, llm))
     assert "(المرسوم التنفيذي رقم 25-9002، المادة 3)" in record.answer
     assert "**معلومات يجب استكمالها**" in record.answer
-    assert "Answer" not in llm.prompts[2][0]  # the draft prompt, not the Q&A one
-    assert "Write the document in Arabic" in llm.prompts[2][1]
+    assert "Answer" not in llm.prompts[3][0]  # the draft prompt, not the Q&A one
+    assert "Write the document in Arabic" in llm.prompts[3][1]
 
 
 async def test_a_draft_without_any_source_is_refused(retriever):
     unsourced = "# Contrat\n\nArticle 1. Entre [NOM DE L'EMPLOYEUR] et [NOM DU SALARIÉ]."
-    llm = ScriptedLLM(PLAN, requirements, unsourced, CLEAN)
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, unsourced, CLEAN)
     record, trace = await solve(BRIEF, deps=deps(retriever, llm, verify=False))
     assert record.refused and trace.outcome == "refused"
 
@@ -197,10 +207,12 @@ def draft_with_note(system):
 
 
 async def test_a_brief_request_the_law_forbids_is_flagged_outside_the_self_check(retriever):
-    llm = ScriptedLLM(PLAN, requirements, draft_with_note, CLEAN, verdict(True, True, True, True))
+    llm = ScriptedLLM(
+        PLAN, KEEP_ALL, requirements, draft_with_note, CLEAN, verdict(True, True, True, True)
+    )
     record, trace = await solve(BRIEF, deps=deps(retriever, llm))
-    self_check_prompt = llm.prompts[3][1]
-    verify_prompt = llm.prompts[4]
+    self_check_prompt = llm.prompts[4][1]
+    verify_prompt = llm.prompts[5]
     assert "douze (12)" not in self_check_prompt  # the note is not a clause to check
     assert "4. La période d'essai ne peut excéder six (6) mois." in verify_prompt[1]  # its rule is
     assert "douze (12)" not in verify_prompt[1]  # the unlabelled request is not a claim
@@ -219,7 +231,9 @@ async def test_a_brief_request_the_law_forbids_is_flagged_outside_the_self_check
 
 
 async def test_a_notes_heading_without_notes_is_not_left_behind(retriever):
-    llm = ScriptedLLM(PLAN, requirements, draft_with_note, CLEAN, verdict(True, True, True, False))
+    llm = ScriptedLLM(
+        PLAN, KEEP_ALL, requirements, draft_with_note, CLEAN, verdict(True, True, True, False)
+    )
     record, _ = await solve(BRIEF, deps=deps(retriever, llm))
     assert "Points d'attention" not in record.answer
     assert "Article 4" in record.answer
@@ -236,6 +250,31 @@ async def test_the_models_own_closing_rules_are_dropped(retriever):
     def drafted(system):
         return first_draft(system) + "\n\n---\n*\n"
 
-    llm = ScriptedLLM(PLAN, requirements, drafted, CLEAN, verdict(True, True, True))
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, drafted, CLEAN, verdict(True, True, True))
     record, _ = await solve(BRIEF, deps=deps(retriever, llm))
     assert "\n*\n" not in record.answer and record.answer.count("---") == 1  # ours only
+
+
+async def test_a_text_whose_scope_excludes_the_brief_is_left_out(retriever):
+    """A decree for other parties found by the first search is dropped before the governing
+    text is picked, and never reaches the checklist (issue #112)."""
+    scope = json.dumps({"exclude": [{"key": "dex-25-9002", "reason": "autre secteur"}]})
+    llm = ScriptedLLM(PLAN, scope, "pas de JSON")
+    record, trace = await solve(BRIEF, deps=deps(retriever, llm))
+
+    assert record.refused
+    first, scoped = trace.steps[1], trace.steps[2]
+    assert DEX3.passage_id in first.passages
+    assert scoped.detail["excluded"] == [{"text_key": "dex-25-9002", "reason": "autre secteur"}]
+    assert DEX3.passage_id not in scoped.passages
+    assert "- dex-25-9002: " in llm.prompts[1][1]  # judged by title
+    checklist_prompt = llm.prompts[2][0]
+    assert "25-9002" not in checklist_prompt and "25-9001" in checklist_prompt
+
+
+async def test_a_failed_scope_call_keeps_every_text(retriever):
+    llm = ScriptedLLM(PLAN, "pas de JSON", "pas de JSON")
+    _, trace = await solve(BRIEF, deps=deps(retriever, llm))
+    first, scoped = trace.steps[1], trace.steps[2]
+    assert scoped.passages == first.passages
+    assert scoped.detail["error"] == "invalid_reply"
