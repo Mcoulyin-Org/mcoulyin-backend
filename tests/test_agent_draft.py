@@ -278,3 +278,35 @@ async def test_a_failed_scope_call_keeps_every_text(retriever):
     first, scoped = trace.steps[1], trace.steps[2]
     assert scoped.passages == first.passages
     assert scoped.detail["error"] == "invalid_reply"
+
+
+def test_rules_the_draft_does_not_cite_become_revision_problems():
+    from workbench.agent.check import Requirement
+    from workbench.agent.draft import uncited_problems
+
+    requirements = [
+        Requirement(1, "Essai de six mois au plus.", (1,)),  # cited
+        Requirement(2, "Domicile insaisissable.", (2, 3)),
+        Requirement(3, "Contrat écrit.", (4,)),  # not picked
+        Requirement(4, "Sans source.", ()),
+        Requirement(5, "Le prestataire déclare son chiffre d'affaires.", (4,), kind="duty"),
+    ]
+    draft = "L'essai dure six mois [S1]. Le prestataire est domicilié chez lui."
+    problems = uncited_problems(requirements, draft, 4, lambda r: r.id != 3)
+    assert len(problems) == 1
+    issue, fix = problems[0]
+    assert "Domicile insaisissable." in issue
+    assert "[S2], [S3]" in fix
+
+
+async def test_an_unjudged_rule_the_draft_does_not_cite_is_revised(retriever):
+    """The self-check leaves requirement 4 (the register, never cited) out of its reply."""
+    partial = check(*(finding(i, "satisfied", "C3") for i in (1, 2, 3)))
+    llm = ScriptedLLM(PLAN, KEEP_ALL, requirements, first_draft, partial)
+    llm.replies += [revision(llm), verdict(True, True, True, True)]
+    record, trace = await solve(BRIEF, deps=deps(retriever, llm))
+    revise = next(s for s in trace.steps if s.title.startswith("Revise"))
+    assert revise.detail["problems"] == [
+        "Rule not cited in the draft: Le registre du personnel est conservé 10 ans."
+    ]
+    assert "**Article 5 — Registre.**" in record.answer

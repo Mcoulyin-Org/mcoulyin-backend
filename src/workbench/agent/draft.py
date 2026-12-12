@@ -396,11 +396,18 @@ async def _self_check(
     findings = await check_requirements(
         deps, budget, instruction, doc_type, language, requirements, clauses, trace
     )
-    problems = [
-        (f.issue or f.requirement.text, f.fix)
-        for f in findings
-        if f.status in ("contradicted", "missing")
-    ]
+    flagged = [f for f in findings if f.status in ("contradicted", "missing")]
+    problems = [(f.issue or f.requirement.text, f.fix) for f in flagged]
+    # A rule never gets cited when the self-check leaves it out of its reply (1-3 of 16 on the
+    # dev briefs), or when the draft applies it without its label (judged satisfied, since the
+    # self-check reads the draft without labels). The first kind always goes to the revision;
+    # the second only rides along with one that runs anyway, so a clean draft costs no call.
+    verdicts = {f.requirement.id: f.status for f in findings}
+    problems += uncited_problems(requirements, draft, len(passages), lambda r: r.id not in verdicts)
+    if problems:
+        problems += uncited_problems(
+            requirements, draft, len(passages), lambda r: verdicts.get(r.id) == "satisfied"
+        )
     if not problems or budget.left <= 1:
         return draft
     started = time.perf_counter()
@@ -418,6 +425,31 @@ async def _self_check(
         duration_ms=_ms(started),
     )
     return revised if keep else draft
+
+
+def uncited_problems(
+    requirements: Sequence[Requirement],
+    draft: str,
+    count: int,
+    include: Callable[[Requirement], bool],
+) -> list[tuple[str, str]]:
+    """A revision problem for each checklist rule ``include`` picks whose passages the draft
+    cites none of. A party's duty is never one: it is not a clause to add (the self-check's
+    "missing" verdict on a duty is dropped on purpose)."""
+    cited = set(cited_labels(draft, count))
+    problems = []
+    for r in requirements:
+        if not include(r) or r.kind == "duty" or not r.labels or cited & set(r.labels):
+            continue
+        labels = ", ".join(f"[S{n}]" for n in r.labels)
+        problems.append(
+            (
+                f"Rule not cited in the draft: {r.text}",
+                f"If it applies to this document, apply it where it belongs and end that "
+                f"sentence with {labels}. If a sentence already applies it, add {labels} to it.",
+            )
+        )
+    return problems
 
 
 async def _verify(
